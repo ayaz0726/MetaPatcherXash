@@ -44,6 +44,11 @@ jobs:
           bash scripts/trueng/build_amxx_compiler.sh
           python3 scripts/trueng/prepare_amxx_assets.py
 
+      - name: Verify legacy short-path aliases
+        run: |
+          c++ -std=c++17 -Wall -Wextra -Werror -I native/amxmodx/amxmodx scripts/trueng/amxx-tests/short_paths_test.cpp -o /tmp/trueng-short-paths-test
+          /tmp/trueng-short-paths-test
+
       - name: Exercise the portable Pawn VM and handle lifecycle
         env:
           ASAN_OPTIONS: halt_on_error=1

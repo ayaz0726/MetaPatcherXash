@@ -3,7 +3,7 @@ new file mode 100644
 index 0000000..44f9164
 --- /dev/null
 +++ b/amxmodx/AmxxRuntimeStatus.cpp
-@@ -0,0 +1,86 @@
+@@ -0,0 +0,86 @@
 +#include "amxmodx.h"
 +#include "AmxxRuntimeStatus.h"
 +#include <string>
@@ -95,7 +95,7 @@ new file mode 100644
 index 0000000..6a8957a
 --- /dev/null
 +++ b/amxmodx/AmxxRuntimeStatus.h
-@@ -0,0 +1,7 @@
+@@ -0,0 +0,7 @@
 +#ifndef TRUENG_AMXX_RUNTIME_STATUS_H
 +#define TRUENG_AMXX_RUNTIME_STATUS_H
 +namespace TruengAMXXStatus
@@ -699,7 +699,7 @@ new file mode 100644
 index 0000000..1cf19b5
 --- /dev/null
 +++ b/amxmodx/FieldBridge.cpp
-@@ -0,0 +1,92 @@
+@@ -0,0 +0,92 @@
 +#include "amxmodx.h"
 +#include "FieldBridge.h"
 +
@@ -797,7 +797,7 @@ new file mode 100644
 index 0000000..9eda808
 --- /dev/null
 +++ b/amxmodx/FieldBridge.h
-@@ -0,0 +1,15 @@
+@@ -0,0 +0,15 @@
 +#ifndef TRUENG_AMXX_FIELD_BRIDGE_H
 +#define TRUENG_AMXX_FIELD_BRIDGE_H
 +
@@ -818,11 +818,12 @@ new file mode 100644
 index 0000000..319a0de
 --- /dev/null
 +++ b/amxmodx/GameMenuBridge.cpp
-@@ -0,0 +1,109 @@
+@@ -0,0 +0,110 @@
 +// The GameDLL owns its player layout. Do not use desktop CS pdata offsets
 +// when preparing an AMXX menu in an Android build.
 +#include "amxmodx.h"
 +#include "GameMenuBridge.h"
++#include "TruengShortPath.h"
 +
 +#if defined(__ANDROID__)
 +#include <dlfcn.h>
@@ -933,7 +934,7 @@ new file mode 100644
 index 0000000..79edfc5
 --- /dev/null
 +++ b/amxmodx/GameMenuBridge.h
-@@ -0,0 +1,18 @@
+@@ -0,0 +0,18 @@
 +// AMXX menus use a typed helper from the bundled GameDLL on Android.
 +#ifndef TRUENG_GAME_MENU_BRIDGE_H
 +#define TRUENG_GAME_MENU_BRIDGE_H
@@ -957,7 +958,7 @@ new file mode 100644
 index 0000000..5970cf9
 --- /dev/null
 +++ b/amxmodx/PawnHandles.cpp
-@@ -0,0 +1,151 @@
+@@ -0,0 +0,151 @@
 +#include "PawnHandles.h"
 +#include <climits>
 +#include <vector>
@@ -1114,7 +1115,7 @@ new file mode 100644
 index 0000000..7938898
 --- /dev/null
 +++ b/amxmodx/PawnHandles.h
-@@ -0,0 +1,84 @@
+@@ -0,0 +0,84 @@
 +// Opaque Pawn handles keep host pointers out of 32-bit AMX cells.
 +#ifndef AMXX_PAWN_HANDLES_H
 +#define AMXX_PAWN_HANDLES_H
@@ -1204,7 +1205,7 @@ new file mode 100644
 index 0000000..f7c4e4e
 --- /dev/null
 +++ b/amxmodx/TruengEngineBridge.cpp
-@@ -0,0 +1,102 @@
+@@ -0,0 +0,102 @@
 +#include "amxmodx.h"
 +#include "TruengEngineBridge.h"
 +#include "PawnHandles.h"
@@ -1312,7 +1313,7 @@ new file mode 100644
 index 0000000..68596ea
 --- /dev/null
 +++ b/amxmodx/TruengEngineBridge.h
-@@ -0,0 +1,16 @@
+@@ -0,0 +0,16 @@
 +#ifndef TRUENG_AMXX_ENGINE_BRIDGE_H
 +#define TRUENG_AMXX_ENGINE_BRIDGE_H
 +
@@ -1935,16 +1936,24 @@ index b73858b..c2dd3e7 100755
  		}
  
  		return 0;
-@@ -2546,7 +2552,7 @@ static cell AMX_NATIVE_CALL get_localinfo(AMX *amx, cell *params) /* 3 param */
+@@ -2546,7 +2552,15 @@ static cell AMX_NATIVE_CALL get_localinfo(AMX *amx, cell *params) /* 3 param */
  	int ilen;
  	char* sptemp = get_amxstring(amx, params[1], 0, ilen);
  
 -	char *value = LOCALINFO(sptemp);
 +	const char *value = get_localinfo(sptemp, "");
++#if defined(__ANDROID__)
++	// The runtime uses the canonical path, but older Pawn plugins often use
++	// only 64 cells to build a filename. Give those plugins a verified /sdcard
++	// alias when it refers to the exact same directory (never a guessed path).
++	std::string shortened = TruengShortPath::ForPawnLocalInfo(sptemp, value);
++	if (!shortened.empty())
++		value = shortened.c_str();
++#endif
  	return set_amxstring_utf8(amx, params[2], value, strlen(value), params[3]);
  }
  
-@@ -4245,7 +4251,7 @@ static cell AMX_NATIVE_CALL ExecuteForward(AMX *amx, cell *params)
+@@ -4245,7 +4259,7 @@ static cell AMX_NATIVE_CALL ExecuteForward(AMX *amx, cell *params)
  		cell *phys_addr;
  	};
  
@@ -1953,7 +1962,7 @@ index b73858b..c2dd3e7 100755
  	allot_info allots[FORWARD_MAX_PARAMS];
  	cell count = params[0] / sizeof(cell);
  	if (count - 2 != g_forwards.getParamsNum(id))
-@@ -4269,12 +4275,12 @@ static cell AMX_NATIVE_CALL ExecuteForward(AMX *amx, cell *params)
+@@ -4269,12 +4283,12 @@ static cell AMX_NATIVE_CALL ExecuteForward(AMX *amx, cell *params)
  				return 0;
  			}
  			strcpy((char *)allots[i-3].phys_addr, tmp);
@@ -4351,7 +4360,7 @@ new file mode 100644
 index 0000000..0822dff
 --- /dev/null
 +++ b/modules/fakemeta/NativeHandles.h
-@@ -0,0 +1,95 @@
+@@ -0,0 +0,95 @@
 +// Host pointers never fit in an ordinary Pawn cell on Android/arm64.
 +// Use the core registry so a TraceResult borrowed by Ham can also be used by
 +// Fakemeta. Borrowed handles expire when the engine callback returns.
@@ -6127,7 +6136,7 @@ new file mode 100644
 index 0000000..da68b86
 --- /dev/null
 +++ b/modules/hamsandwich/android_handles.h
-@@ -0,0 +1,24 @@
+@@ -0,0 +0,24 @@
 +// AMX Mod X Android integration. Licensed under the project's GPLv3+ terms.
 +#ifndef TRUENG_HAM_ANDROID_HANDLES_H
 +#define TRUENG_HAM_ANDROID_HANDLES_H
@@ -7321,7 +7330,7 @@ new file mode 100644
 index 0000000..2737285
 --- /dev/null
 +++ b/modules/hamsandwich/portable_trampoline.h
-@@ -0,0 +1,65 @@
+@@ -0,0 +0,65 @@
 +// AMX Mod X Android integration. Licensed under the project's GPLv3+ terms.
 +#ifndef TRUENG_HAM_PORTABLE_TRAMPOLINE_H
 +#define TRUENG_HAM_PORTABLE_TRAMPOLINE_H
@@ -8475,3 +8484,60 @@ index ea635af..e220935 100644
  extern PFN_ADD_NATIVES				g_fn_AddNatives;
  extern PFN_ADD_NEW_NATIVES			g_fn_AddNewNatives;
  extern PFN_BUILD_PATHNAME			g_fn_BuildPathname;
+diff --git a/amxmodx/TruengShortPath.h b/amxmodx/TruengShortPath.h
+new file mode 100644
+--- /dev/null
++++ b/amxmodx/TruengShortPath.h
+@@ -0,0 +0,52 @@
++#pragma once
++#include <sys/stat.h>
++#include <cstring>
++#include <string>
++
++namespace TruengShortPath {
++
++inline std::string VerifiedAlias(const char *original, const char *prefix, const char *alias)
++{
++    if (!original || !prefix || !alias)
++        return {};
++    const size_t length = std::strlen(prefix);
++    if (std::strncmp(original, prefix, length) != 0)
++        return {};
++    std::string candidate = alias;
++    candidate += original + length;
++    struct stat originalStat = {}, aliasStat = {};
++    if (stat(original, &originalStat) != 0 || stat(candidate.c_str(), &aliasStat) != 0)
++        return {};
++    if (originalStat.st_dev != aliasStat.st_dev || originalStat.st_ino != aliasStat.st_ino)
++        return {};
++    return candidate.size() < std::strlen(original) ? candidate : std::string();
++}
++
++inline std::string ForPawnLocalInfo(const char *name, const char *path)
++{
++    // Core and engine still use their canonical roots; this affects only
++    // path strings returned to Pawn scripts, not sandbox access policies.
++    if (!name || !path ||
++        (std::strcmp(name, "amxx_configsdir") != 0 &&
++         std::strcmp(name, "amx_configdir") != 0 &&
++         std::strcmp(name, "amxx_datadir") != 0 &&
++         std::strcmp(name, "amxmodx_datadir") != 0 &&
++         std::strcmp(name, "amxx_pluginsdir") != 0 &&
++         std::strcmp(name, "amx_pluginsdir") != 0))
++        return {};
++    const char *prefix = "/storage/emulated/";
++    if (std::strncmp(path, prefix, std::strlen(prefix)) != 0)
++        return {};
++    // Android may use another emulated-storage user ID. /sdcard resolves
++    // for the current app; stat verifies the two paths are identical.
++    const char *part = path + std::strlen(prefix);
++    if (*part < '0' || *part > '9')
++        return {};
++    while (*part >= '0' && *part <= '9')
++        ++part;
++    if (*part != '/')
++        return {};
++    const std::string fullPrefix(path, part + 1);
++    return VerifiedAlias(path, fullPrefix.c_str(), "/sdcard/");
++}
++} // namespace TruengShortPath
