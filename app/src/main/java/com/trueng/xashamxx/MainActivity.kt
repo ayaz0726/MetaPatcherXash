@@ -1,4 +1,4 @@
-package com.trueng.xashamxx
+package com.viexa.xashamxx
 
 import android.app.Activity
 import android.content.Intent
@@ -45,7 +45,7 @@ class MainActivity : Activity() {
         }
         scroll.addView(root)
 
-        val brand = text("TRUENG", 13f, red, true)
+        val brand = text("VIEXA", 13f, red, true)
         root.addView(brand)
         root.addView(text("XASH3D AMXX", 29f, white, true).also { it.setPadding(0, dp(4), 0, 0) })
         root.addView(text("ANDROID • ARM64 • DEVELOPER BUILD", 11f, muted, true).also { it.setPadding(0, dp(3), 0, dp(18)) })
@@ -80,7 +80,7 @@ class MainActivity : Activity() {
         logCard.addView(log)
         root.addView(logCard, matchWrap())
 
-        root.addView(text("TRUENG GAMES • EARLY DEVELOPMENT BUILD", 10f, muted, true).apply {
+        root.addView(text("VIEXA GAMES • EARLY DEVELOPMENT BUILD", 10f, muted, true).apply {
             gravity = Gravity.CENTER
             setPadding(0, dp(22), 0, 0)
         })
