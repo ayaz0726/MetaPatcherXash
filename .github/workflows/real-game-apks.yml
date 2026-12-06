@@ -8,6 +8,8 @@ on:
       - '.github/workflows/real-game-apks.yml'
       - 'native/xash3d'
       - '.gitmodules'
+      - 'scripts/viexa/**'
+      - 'android/viexa-installer/**'
 
 permissions:
   contents: read
