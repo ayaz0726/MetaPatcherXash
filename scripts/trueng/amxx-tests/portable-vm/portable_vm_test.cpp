@@ -302,7 +302,11 @@ static void test_dynamic_natives(const std::vector<unsigned char>& provider_imag
             "actual registration rejects undefined style values");
     require(test_native_error.find("0 or 1") != std::string::npos,
             "invalid-style rejection identifies accepted values");
-    require(run(&consumer.amx, "style1_reference_supported") == 42,
+    const int refIndex = public_index(&consumer.amx, "style1_reference_supported");
+    const int refErr = amx_Exec(&consumer.amx, &result, refIndex);
+    std::fprintf(stderr, "REF_DIAGNOSTIC amx_error=%d result=%d native_error=%s\n", refErr,
+                 result, test_native_error.c_str());
+    require(refErr == AMX_ERR_NONE && result == 42,
             "style-1 param_convert preserves references, copy-back and string contents");
     require(run(&consumer.amx, "style1_values") == 42,
             "style-1 calls still work after a rejected reference call");
