@@ -1,3 +1,9 @@
 [submodule "native/xash3d"]
 	path = native/xash3d
 	url = https://github.com/FWGS/xash3d-fwgs
+[submodule "native/cs16-client"]
+	path = native/cs16-client
+	url = https://github.com/FWGS/cs16-client
+[submodule "native/metamod"]
+	path = native/metamod
+	url = https://github.com/FWGS/metamod-fwgs

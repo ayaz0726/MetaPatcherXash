@@ -1,52 +1,93 @@
-# Trueng Xash3D AMXX — Android prototype
+# Trueng Xash3D — Android
 
-This is the first Android Studio application shell for the project. It provides a dark UI, Android Storage Access Framework folder selection, persistent folder permission, and a basic Xash3D directory scan.
+Bu proje, Xash3D FWGS motorunu, CS16Client bileşenlerini ve Metamod-FWGS'yi tek
+Android APK'sında birleştirir. **Mevcut aşama Metamod deneme sürümüdür; AMX Mod X
+henüz dahil değildir.** Sonraki AMXX uyarlamasının hedef sürümü **1.10.0.5488**'dir.
 
-**Important: this is NOT yet an AMX Mod X patcher and does NOT contain Xash3D, Metamod, AMXX, Pawn compiler, Half-Life/Counter-Strike game data, or native libraries.** The app deliberately does not copy or overwrite engine files. It must not be described as an installable working AMXX solution until the native runtime integration is implemented and tested on device.
+Önceki birleşik CS16Client APK'sında CS 1.6'nın Redmi Pad 2 / Android 16 üzerinde
+çalıştığı kullanıcı tarafından doğrulandı. Metamod'un üç Android mimarisi için
+native derleme ve ABI kontrolleri tamamlandı. APK sonucu ilgili GitHub Actions
+çalışmasından, Metamod ile yerel oyun ise tablette ayrıca doğrulanır.
 
-## Build
+## Hangi uygulama derleniyor?
 
-1. Install Android Studio with Android SDK Platform 35 and JDK 17.
-2. Open this directory in Android Studio.
-3. Allow Gradle to sync and download the declared Android Gradle Plugin/Kotlin/AndroidX dependencies.
-4. Build > Build Bundle(s) / APK(s) > Build APK(s).
+| GitHub Actions iş akışı | Çıktı |
+| --- | --- |
+| **Build Xash3D Android Engine** (`xash3d-android.yml`) | Xash3D, CS16Client ve Metamod deneme APK'sı |
+| **Build Android APK** (`android-apk.yml`) | İlk klasör seçme/prototip arayüzü; oyun motoru içermez |
 
-Package: `com.trueng.xashamxx`
-Minimum Android: 8.0 (API 26)
-Target SDK: 35
-Initial ABI plan: `arm64-v8a` (native engine integration is not included yet).
+Oyun için **Build Xash3D Android Engine** iş akışını kullan.
+İş akışı başarıyla tamamlandığında **Trueng-Xash3D-Metamod** artifact'ini indirip
+ZIP'i aç; kurulacak dosya yine `xash3d-fwgs-android.apk` adındadır.
 
-## Planned native integration (not implemented)
+| Özellik | Bu deneme sürümü |
+| --- | --- |
+| Tablette görünen uygulama adı | `Trueng Xash3D (Test)` |
+| Paket kimliği | `su.xash.engine.test` |
+| Sürüm adı | `0.21-trueng-metamod-12203a9` |
 
-- Integrate the Android launcher/project from FWGS Xash3D and build the engine from source.
-- Build/port a compatible Metamod loader for the exact Xash3D engine ABI.
-- Port AMX Mod X core and each required module for Android ARM64; verify pointer-size and ABI assumptions rather than assuming desktop binaries work.
-- Integrate Pawn compiler and plugin management after the runtime can load a test plugin.
-- Add a test game/mod directory using legally obtained game assets supplied by the user; no proprietary game data is distributed here.
+Önceki Trueng continuous derlemesinin paket kimliği ve debug imzası korunur.
+Mevcut `valve` ve `cstrike` oyun dosyaları kullanıcı tarafından sağlanır.
+Bu depo ticari oyun dosyalarını içermez.
 
-## Upstream references
+## Tablette Metamod testi
 
-- Xash3D FWGS engine: https://github.com/FWGS/xash3d-fwgs
-- Xash3D Android build instructions: https://github.com/FWGS/xash3d-fwgs#android-windowslinuxmacos
-- Xash3D Android project: https://github.com/FWGS/xash3d-android-project
-- AMX Mod X source: https://github.com/alliedmodders/amxmodx
-- AMX Mod X build notes: https://wiki.alliedmods.net/Building_AMX_Mod_X
+1. Uygulamada mevcut `xash` oyun klasörünü seç ve **Counter-Strike 1.6**'yı aç.
+2. **New Game** ile bir harita başlat; oyuna girildiğini kontrol et.
+3. Uygulamadan çıktıktan sonra `xash/trueng-metamod.log` dosyasını aç veya paylaş.
+   Farklı bir oyun kökü seçtiysen günlük o köktedir.
+4. YaPB açıkken günlükte bot eklentisinin `RUN` durumunu kontrol et; botları
+   kapatıp yerel oyunu yeniden dene. Her denemenin günlüğünü yeniden açmadan
+   önce sakla; normal yeni başlatmada aynı günlük dosyası yenilenir.
 
-Review each upstream project's license and preserve required notices before redistribution. This project is an independent prototype and is not an official FWGS or AlliedModders product.
+`meta version` ve `meta list` komutları otomatik çalıştırılır. Günlükteki
+`[Trueng] Metamod loader initialized; plugin status follows.` satırı yükleyicinin
+başlatıldığını gösterir; haritanın açılması ve eklenti durumu ayrıca kontrol edilir.
+Ekran görüntüsü yerine günlük dosyası yeterlidir.
 
-## Build from a phone with GitHub Actions (no PC required)
+Ayrıntılar: [Metamod entegrasyonu ve test adımları](native/METAMOD_INTEGRATION.md).
 
-This repository includes `.github/workflows/android-apk.yml`.
+## CS16Client ve Metamod entegrasyonu
 
-1. On your phone, sign in to GitHub and create a **new empty repository** (do not add a README, license, or .gitignore there).
-2. Upload the contents of this project ZIP to the repository, preserving folders. In particular, `.github/workflows/android-apk.yml` must be present at the repository root. If the GitHub mobile website does not show hidden `.github` folders, use the GitHub app or a mobile browser in desktop mode; alternatively upload the ZIP through a GitHub-supported web upload flow that preserves directories.
-3. Commit the uploaded files to the `main` branch.
-4. Open the repository's **Actions** tab, select **Build Android APK**, choose **Run workflow**, and start it. A push to `main` also starts a build automatically.
-5. Wait for the workflow to finish successfully. Open that workflow run, scroll to **Artifacts**, and download `Trueng-Xash3D-AMXX-debug-apk`.
-6. Extract the downloaded artifact ZIP on Android and install `app-debug.apk`. Android may ask you to allow installation from that browser/file manager.
+CS istemcisi, CS menüsü, ReGameDLL ve YaPB botları motor APK'sına paketlenir.
+Half-Life ile CS kütüphanelerinin çakışmasını önlemek için CS istemci/menü
+çıktıları ayrı adlarla derlenir. Oyun listesindeki `cstrike` seçimi bu bileşenleri
+uygulamanın kendi paketinden yükler. Bu sürümde sunucu Metamod üzerinden
+başlatılır; Metamod gerçek ReGameDLL'i, bot ayarı açıksa YaPB eklentisini yükler.
+Başlatıcının ürettiği Metamod ayarları uygulamanın özel dizininde tutulur.
 
-If the build fails, open the failed workflow run and share the error log; do not assume an APK was produced.
+Derleme ve kaynak yapısı: [CS16 entegrasyonu](native/CS16_INTEGRATION.md).
 
-### What this APK is (and is not)
+## AMXX durumu
 
-This workflow builds the current **Android launcher/prototype shell** only. It does not yet bundle or run Xash3D, Metamod, or AMX Mod X. The native engine and AMXX Android ports are separate engineering tasks and must be integrated and tested before this can be called a functioning AMXX patcher.
+**AMX Mod X 1.10.0.5488 henüz bu APK'ya eklenmedi.** Metamod cihaz testi
+tamamlandıktan sonra AMXX çekirdeği ve küçük bir `.amxx` deneme eklentisiyle
+ayrı doğrulama yapılacaktır. AMXX modülleri ve mevcut Pawn eklentileri için
+Android uyumluluğu bu aşamada doğrulanmış değildir.
+
+Aşamalar: [Native entegrasyon durumu](native/INTEGRATION_STATUS.md).
+
+## Kaynakları alma
+
+```bash
+git clone --branch trueng/metamod-android --recursive https://github.com/ayaz0726/MetaPatcherXash.git
+```
+
+Var olan bir çalışma kopyasında alt depoları tamamlamak için:
+
+```bash
+git submodule update --init --recursive
+```
+
+Xash3D kaynak değişiklikleri `scripts/trueng/xash3d-cs16.patch`, Metamod
+değişiklikleri `scripts/trueng/metamod-android.patch` içinde tutulur. Derleme
+betikleri bu yamaları kayıtlı alt depo sürümlerine uygular.
+
+## Kaynak projeler
+
+- [Xash3D FWGS](https://github.com/FWGS/xash3d-fwgs)
+- [CS16Client](https://github.com/FWGS/cs16-client)
+- [Metamod-FWGS](https://github.com/FWGS/metamod-fwgs)
+- [AMX Mod X](https://github.com/alliedmodders/amxmodx)
+
+Bu bağımsız bir geliştirme projesidir; resmî FWGS veya AlliedModders ürünü değildir.
