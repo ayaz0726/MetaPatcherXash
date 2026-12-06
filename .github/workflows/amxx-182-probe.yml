@@ -1,0 +1,50 @@
+name: Probe AMXX 1.8.2 Legacy Toolchain
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - trueng/amxx-182-test
+
+permissions:
+  contents: read
+
+jobs:
+  legacy-probe:
+    name: Test original AMXX 1.8.2 source and compiler
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - name: Checkout Trueng test branch
+        uses: actions/checkout@v4
+      - name: Get verified AMXX 1.8.2 sources
+        run: |
+          git clone --depth 1 --branch amxmodx-1.8.2 https://github.com/alliedmodders/amxmodx.git /tmp/amxx-182
+          test "$(git -C /tmp/amxx-182 rev-parse HEAD)" = "3db718799fe42796475e90a7a95df6a3100c53d5"
+      - name: Check whether existing 1.10 Android patch applies to 1.8.2
+        run: |
+          if git -C /tmp/amxx-182 apply --check "$GITHUB_WORKSPACE/scripts/trueng/amxx-android.patch" 2>/tmp/trueng-182-patch.log; then
+            echo "1.10 Android patch applies to the 1.8.2 source (unexpected)."
+          else
+            echo "Expected: AMXX 1.8.2 requires its own native Android/ARM64 port."
+            head -n 20 /tmp/trueng-182-patch.log
+          fi
+      - name: Install legacy 32-bit build dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y gcc-multilib g++-multilib lib32z1-dev
+      - name: Build original 1.8.2 compiler
+        run: |
+          make -C /tmp/amxx-182/compiler/libpc300 all CPP=gcc \
+            CFLAGS="-DLINUX -DENABLE_BINRELOC -DNO_MAIN -DPAWNC_DLL -DHAVE_STDINT_H -fno-strict-aliasing -m32 -O2 -fPIC -fcommon" \
+            LINK="-shared -m32 -lm -ldl -lpthread"
+          make -C /tmp/amxx-182/compiler/amxxpc all CPP=g++ \
+            CFLAGS="-DLINUX -DAMX_ANSIONLY -DHAVE_STDINT_H -fno-strict-aliasing -m32 -O2 -fcommon" \
+            LINK="-m32 -lz -lm -ldl"
+          cp /tmp/amxx-182/compiler/libpc300/Release/amxxpc32.so /tmp/amxx-182/compiler/amxxpc/Release/
+          file /tmp/amxx-182/compiler/amxxpc/Release/amxxpc /tmp/amxx-182/compiler/amxxpc/Release/amxxpc32.so
+      - name: Compile a stock CS 1.6 plugin with original 1.8.2
+        run: |
+          cd /tmp/amxx-182/compiler/amxxpc/Release
+          ./amxxpc /tmp/amxx-182/plugins/admin.sma -i/tmp/amxx-182/plugins/include -o/tmp/trueng-182-admin.amxx
+          python3 "$GITHUB_WORKSPACE/scripts/trueng/probe_amxx182.py" /tmp/trueng-182-admin.amxx
