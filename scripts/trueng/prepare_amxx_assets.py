@@ -87,10 +87,27 @@ def main():
     plugin_config += "\n; Optional diagnostics (enable both in this order).\n"
     plugin_config += "".join(";" + name + ".amxx\n" for name, _ in DIAGNOSTICS)
     (OUTPUT / "configs/plugins.ini").write_text(plugin_config)
+    # MetaX reference: enable the classic module set up front, without
+    # depending on optional reapi/cs_ham_bots_api binaries from another GameDLL.
+    # Every entry here is built from our pinned AMXX source, not copied from MetaX.
+    # Existing user-edited configs/modules.ini files are preserved by the installer.
     (OUTPUT / "configs/modules.ini").write_text(
-        "; Source-built Android modules; other modules load on plugin demand.\n"
-        "; Load SQLite first to provide SQLx; no MySQL client is bundled.\n"
-        "sqlite\n"
+        "; Trueng AMXX 1.10 - standard CS 1.6 modules (MetaX clean install parity).\\n"
+        "; Android-native modules bundled with this APK, not desktop .so files.\\n"
+        "; User changes to this file survive APK updates.\\n"
+        "fun\\n"
+        "engine\\n"
+        "fakemeta\\n"
+        "cstrike\\n"
+        "csx\\n"
+        "nvault\\n"
+        "sockets\\n"
+        "regex\\n"
+        "json\\n"
+        "sqlite\\n"
+        "hamsandwich\\n"
+        "; geoip requires a user-supplied MMDB database; enable when needed.\\n"
+        ";geoip\\n"
     )
     (OUTPUT / "configs/core.ini").write_text(
         "; Paths are supplied by the Trueng launcher and persist between updates.\n"
