@@ -24,6 +24,7 @@ extern "C" void LogError(AMX *amx, int error, const char *format, ...)
         va_end(args);
     }
     test_native_error = text;
+    std::fprintf(stderr, "NATIVE_ERROR_DIAGNOSTIC code=%d message=%s\n", error, text);
 }
 
 cell *get_amxaddr(AMX *amx, cell offset)
