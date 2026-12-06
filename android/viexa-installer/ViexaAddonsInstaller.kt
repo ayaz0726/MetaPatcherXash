@@ -30,12 +30,31 @@ import java.util.zip.ZipInputStream
 class ViexaAddonsInstaller(private val activity: AppCompatActivity) {
     private val prefs = activity.getSharedPreferences("viexa_addon_installer", Context.MODE_PRIVATE)
     private var selectedArchive: Uri? = null
+    private var useBundledArchive = false
+
+    /**
+     * A locally re-signed Viexa APK can carry the user's tested addons.zip as
+     * assets/viexa-addons.zip. Public CI intentionally ships no private binaries.
+     */
+    private fun hasBundledArchive(): Boolean = try {
+        activity.assets.open("viexa-addons.zip").use { true }
+    } catch (_: IOException) {
+        false
+    }
+
+    private fun openArchive(): InputStream {
+        if (useBundledArchive) return activity.assets.open("viexa-addons.zip")
+        val uri = selectedArchive ?: throw IOException("addons.zip secilmedi.")
+        return activity.contentResolver.openInputStream(uri)
+            ?: throw IOException("addons.zip okunamadi.")
+    }
 
     private val archivePicker = activity.registerForActivityResult(
         ActivityResultContracts.OpenDocument()
     ) { uri ->
         if (uri != null) {
             selectedArchive = uri
+            useBundledArchive = false
             gameRootPicker.launch(null)
         }
     }
@@ -50,15 +69,21 @@ class ViexaAddonsInstaller(private val activity: AppCompatActivity) {
         if (prefs.getBoolean("prompted", false)) return
         prefs.edit().putBoolean("prompted", true).apply()
         activity.window.decorView.post {
+            val bundled = hasBundledArchive()
+            val prompt = if (bundled) {
+                "Metamod-R 1.3.0.149 ve AMXX 1.9.0.5303 dosyalari " +
+                "Viexa APK'sinda hazir. Yalnizca valve/ ve cstrike/ klasorlerini " +
+                "iceren xash oyun dizinini secin. Mevcut addons dosyalarina dokunulmaz. " +
+                "Metamod ve Zombie Plague'in oyunda calistigi ayrica kontrol edilmelidir."
+            } else {
+                "Metamod-R ve AMXX 1.9.0.5303 dosyalarini kurmak icin " +
+                "once calisan metaX kurulumundan aldiginiz addons.zip dosyasini, " +
+                "sonra valve/ ve cstrike/ klasorlerinin bulundugu xash klasorunu secin. " +
+                "Mevcut addons klasorune dokunulmaz."
+            }
             MaterialAlertDialogBuilder(activity)
                 .setTitle("Viexa - AMXX 1.9 kurulumu")
-                .setMessage(
-                    "Metamod-R ve AMXX 1.9.0.5303 dosyalarini kurmak icin " +
-                    "once calisan metaX kurulumundan aldiginiz addons.zip dosyasini, " +
-                    "sonra valve/ ve cstrike/ klasorlerinin bulundugu xash klasorunu secin. " +
-                    "Mevcut addons klasorune dokunulmaz. " +
-                    "Bu islem oyun DLL baglantisini veya Zombie Plague eklentisini otomatik yapmaz."
-                )
+                .setMessage(prompt)
                 .setPositiveButton("Kuruluma basla") { _, _ -> start() }
                 .setNegativeButton("Simdi degil", null)
                 .show()
@@ -68,11 +93,13 @@ class ViexaAddonsInstaller(private val activity: AppCompatActivity) {
     /** Also callable from the engine toolbar to retry after cancelling. */
     fun start() {
         selectedArchive = null
-        archivePicker.launch(arrayOf("*/*"))
+        useBundledArchive = hasBundledArchive()
+        if (useBundledArchive) gameRootPicker.launch(null)
+        else archivePicker.launch(arrayOf("*/*"))
     }
 
     private fun installToGameRoot(treeUri: Uri) {
-        val archiveUri = selectedArchive ?: return
+        if (!useBundledArchive && selectedArchive == null) return
         activity.lifecycleScope.launch {
             val outcome = withContext(Dispatchers.IO) {
                 try {
@@ -82,7 +109,7 @@ class ViexaAddonsInstaller(private val activity: AppCompatActivity) {
                         is GameDataDirectory.Result.Failure ->
                             throw IOException("Oyun klasoru kullanilamiyor; Xash3D klasor secimindeki izinleri kontrol edin.")
                     }
-                    installArchive(archiveUri, root)
+                    installArchive(root)
                     "Metamod-R + AMXX 1.9 dosyalari cstrike/addons klasorune kuruldu. " +
                         "Oyun motorunun Metamod'u yukledigini meta version ile kontrol edin. " +
                         "Zombie Plague 4.3 eklentisi pakette bulunmuyor."
@@ -99,7 +126,7 @@ class ViexaAddonsInstaller(private val activity: AppCompatActivity) {
         }
     }
 
-    private fun installArchive(archiveUri: Uri, root: File) {
+    private fun installArchive(root: File) {
         val rootCanonical = root.canonicalFile
         val cstrike = File(rootCanonical, "cstrike").canonicalFile
         val valve = File(rootCanonical, "valve").canonicalFile
@@ -119,9 +146,7 @@ class ViexaAddonsInstaller(private val activity: AppCompatActivity) {
         // Verify the exact user-provided, working metaX reference archive
         // BEFORE writing files. Unsupported archives cannot be mistaken for
         // a compatible ARM64 AMXX build.
-        val hash = activity.contentResolver.openInputStream(archiveUri)?.use {
-            sha256(it)
-        } ?: throw IOException("addons.zip okunamadi.")
+        val hash = openArchive().use { sha256(it) }
         if (!hash.equals(REFERENCE_SHA256, ignoreCase = true))
             throw IOException("Bu ZIP test edilen addons.zip ile eslesmiyor (SHA-256).")
 
@@ -133,9 +158,7 @@ class ViexaAddonsInstaller(private val activity: AppCompatActivity) {
         var fileCount = 0
         var totalBytes = 0L
         try {
-            val stream = activity.contentResolver.openInputStream(archiveUri)
-                ?: throw IOException("ZIP yeniden acilamadi.")
-            stream.use { raw ->
+            openArchive().use { raw ->
                 ZipInputStream(raw.buffered()).use { zip ->
                     while (true) {
                         val entry = zip.nextEntry ?: break
