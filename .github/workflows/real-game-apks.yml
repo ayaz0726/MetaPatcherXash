@@ -39,6 +39,8 @@ jobs:
           assert old in source, 'Xash3D app name has changed upstream'
           p.write_text(source.replace(old, new), encoding='utf-8')
           PY
+      - name: Give Viexa engine its own Android package identity
+        run: python3 scripts/viexa/brand_packages.py engine
       - name: Add Viexa AMXX installer to FWGS launcher
         run: |
           cp android/viexa-installer/ViexaAddonsInstaller.kt native/xash3d/android/app/src/main/java/su/xash/engine/ViexaAddonsInstaller.kt
@@ -78,6 +80,12 @@ jobs:
           test -s native/xash3d/artifacts/xash3d-fwgs-android.apk
           unzip -l native/xash3d/artifacts/xash3d-fwgs-android.apk | grep -q 'lib/arm64-v8a/libxash.so'
           unzip -p native/xash3d/artifacts/xash3d-fwgs-android.apk lib/arm64-v8a/libxash.so > /tmp/viexa-libxash.so
+          python3 - <<'PY'
+          from zipfile import ZipFile
+          p='native/xash3d/artifacts/xash3d-fwgs-android.apk'
+          with ZipFile(p) as z:
+              assert 'com.viexa.xash3d.test'.encode('utf-16le') in z.read('AndroidManifest.xml'), 'Viexa engine appId missing'
+          PY
           if ! grep -a -q 'AMX Mod X support enabled, metamod at' /tmp/viexa-libxash.so; then
             echo 'ERROR: AMXX server loader hook missing from compiled engine'
             exit 1
@@ -110,6 +118,8 @@ jobs:
           sdkmanager --install 'platforms;android-36' 'build-tools;36.0.0' 'ndk;28.2.13676358' 'cmake;3.22.1'
       - name: Clone CS16Client and submodules
         run: git clone --recurse-submodules --depth 1 https://github.com/FWGS/cs16-client native/cs16-client
+      - name: Give Viexa CS16Client its own Android package identity
+        run: python3 scripts/viexa/brand_packages.py cs16client
       - name: Brand client (without changing Android package compatibility)
         run: |
           python3 - <<'PY'
@@ -143,6 +153,12 @@ jobs:
           # Fail rather than ship an engine that renders purple/black touch icons.
           unzip -l native/cs16-client/android/app/build/outputs/apk/git/debug/app-git-debug.apk | grep -q 'assets/touch/radioselector.cfg'
           unzip -l native/cs16-client/android/app/build/outputs/apk/git/debug/app-git-debug.apk | grep -q 'assets/gfx/shell/'
+          python3 - <<'PY'
+          from zipfile import ZipFile
+          p='native/cs16-client/android/app/build/outputs/apk/git/debug/app-git-debug.apk'
+          with ZipFile(p) as z:
+              assert 'com.viexa.cs16client.test'.encode('utf-16le') in z.read('AndroidManifest.xml'), 'Viexa client appId missing'
+          PY
       - name: Name Viexa CS16Client APK
         run: mv native/cs16-client/android/app/build/outputs/apk/git/debug/app-git-debug.apk native/cs16-client/android/app/build/outputs/apk/git/debug/Viexa-CS16Client.apk
       - name: Upload real CS16Client APK
