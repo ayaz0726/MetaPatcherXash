@@ -3,7 +3,7 @@ name: Build Xash3D Android Engine
 on:
   workflow_dispatch:
   push:
-    branches: [ main, master ]
+    branches: [ main, master, 'trueng/amxx-5488-android' ]
   pull_request:
     branches: [ main, master ]
 
@@ -43,6 +43,17 @@ jobs:
           git -C native/metamod apply "$GITHUB_WORKSPACE/scripts/trueng/metamod-android.patch"
           bash scripts/trueng/build_amxx_compiler.sh
           python3 scripts/trueng/prepare_amxx_assets.py
+
+      - name: Regression-compile classic Zombie Plague 4.3 with AMXX 1.10
+        run: python3 scripts/trueng/test_zp43_legacy_compile.py
+
+      - name: Publish independent Zombie Plague 4.3 compiler test
+        uses: actions/upload-artifact@v7
+        with:
+          name: Trueng-ZP43-Compilation-Probe
+          path: .trueng-build/zp43-probe/*
+          if-no-files-found: error
+          retention-days: 14
 
       - name: Verify legacy short-path aliases
         run: |
