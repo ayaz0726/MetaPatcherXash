@@ -17,21 +17,45 @@ Run [Build REAL FWGS and CS16Client APKs](.github/workflows/real-game-apks.yml) 
 
 The `app/` project is a 2 MB interface prototype with folder scanning and two product flavors. It **does not** contain the native game engine. Its workflow `UI PROTOTYPES ONLY` is now manual-only so future pushes do not confuse its outputs with real games.
 
+## Viexa Metamod-R / AMXX 1.9 Android test build
+
+The native workflow now patches the actual Xash3D FWGS server-library
+loader via [`scripts/viexa/patch_engine.py`](scripts/viexa/patch_engine.py)
+and the GPL-licensed [`engine_metahook.inc`](scripts/viexa/engine_metahook.inc)
+adapted with attribution from
+[`amirwolf5122/cs16-amxx-android`](https://github.com/amirwolf5122/cs16-amxx-android).
+This is necessary because placing ARM64 libraries in `addons/` does not make
+Android load Metamod. The hook copies the server modules to an application-private
+directory, passes `MM_GAMEDLL`, `MM_GAMELIBDIR` and `MM_ADDONS_ROOT`,
+and tries Metamod before the stock server DLL. A failed Metamod load falls back
+to the original server DLL instead of blocking New Game.
+
+The user-provided reference has been inspected locally:
+**Metamod-R 1.3.0.149 and AMXX 1.9.0.5303**, including the matching
+Android ARM64 loader environment hooks. **Android runtime behavior is not
+verified**. A green CI compilation is a source/binary check only.
+
+The APKs now have separate application identities:
+`com.viexa.xash3d.test` and `com.viexa.cs16client.test`, and their engine/client
+package discovery is updated together. The intent is to avoid overwriting an
+existing cs16metaX installation.
+
 ## Viexa AMXX 1.9 first-run installer (experimental)
 
 The real **Viexa Xash3D FWGS** APK now injects a Kotlin first-run installer from
 [`android/viexa-installer/ViexaAddonsInstaller.kt`](android/viexa-installer/ViexaAddonsInstaller.kt).
 A **Viexa: AMXX 1.9 kurulumu** entry also appears in its toolbar.
 
-The installer requests two explicit selections: (1) the original `addons.zip`
-from the tested metaX setup and (2) the game root containing `valve/` and `cstrike/`.
+When `assets/viexa-addons.zip` is embedded in the APK, the installer only
+asks for the game root containing `valve/` and `cstrike/`. Otherwise, it
+requests the original `addons.zip` from the tested metaX setup first.
 It verifies the ZIP against its known SHA-256, extracts to a temporary directory
 under `cstrike/`, checks required ARM64 Metamod/AMXX files, then moves it to
 `cstrike/addons/` if and only if `addons/` does not already exist. It never
-replaces an existing setup or game libraries. This is **assisted installation**,
-not completely silent/bundled installation; users must still choose the ZIP
-because proprietary or third-party user-submitted addon binaries are not hosted
-in the public repository.
+replaces an existing setup or game libraries. The public CI APKs do **not** include the reference binaries; they use assisted
+installation. A private, properly signed bundle may embed the user's supplied
+ZIP locally without publishing it. Never describe public CI APKs as containing
+Metamod-R or AMXX binaries.
 
 **Important:** This feature installs the addon directory only. It does not
 configure the engine's game-DLL-to-Metamod handoff, compile Zombie Plague's
