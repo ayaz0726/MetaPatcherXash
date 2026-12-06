@@ -8,6 +8,11 @@ native host_sleep();
 
 new g_counter;
 
+public compiler_cell_limits()
+{
+    return cellbits == 32 && cellmax == 2147483647 && cellmin == -2147483648;
+}
+
 factorial(n)
 {
     return n <= 1 ? 1 : n * factorial(n - 1);

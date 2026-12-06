@@ -11,14 +11,18 @@ has been applied:
 python3 scripts/trueng/verify_amxx_vm.py --sanitize
 ```
 
-The exact 5488 compiler produces the fixtures twice: with `-d0` and with `-d3`.
+The pinned 5488 compiler with host portability fixes produces the fixtures
+twice: with `-d0` and with `-d3`. Its legacy C source is built as GNU C11, and
+the predefined 32-bit cell limits use `INT32_MAX`/`INT32_MIN` on LP64 hosts.
 The runner validates the AMXX container's four-byte cell entry and decompresses
 the ordinary compiler image. A native 64-bit executable then runs both image
 sets. It requires both the VM image and native callbacks to reside above 4 GiB,
 so passing cannot depend on allocating host pointers below the 32-bit boundary.
 
-Each configuration performs 258 checks, including:
+Each configuration performs 264 checks, including:
 
+- Compiler-provided `cellbits`, `cellmax`, and `cellmin` retain their 32-bit
+  values on a 64-bit host.
 - Recursive Pawn calls, loop branches, switch tables, and data references.
 - Native dispatch, string mutation, error propagation, and sleep/continuation.
 - Actual float natives and float opcode optimization, with optimization off/on.

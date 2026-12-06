@@ -23,7 +23,8 @@ if(TRUENG_AMXX_HOST_COMPILER)
         scstate.c sclist.c sci18n.c pawncc.c libpawnc.c prefix.c memfile.c sp_symhash.c)
     list(TRANSFORM PC_SOURCES PREPEND "${PC_ROOT}/")
     add_library(amxxpc32 SHARED ${PC_SOURCES})
-    set_target_properties(amxxpc32 PROPERTIES PREFIX "" OUTPUT_NAME "amxxpc32")
+    set_target_properties(amxxpc32 PROPERTIES PREFIX "" OUTPUT_NAME "amxxpc32"
+        C_STANDARD 11 C_STANDARD_REQUIRED ON C_EXTENSIONS ON)
     target_include_directories(amxxpc32 PRIVATE "${PC_ROOT}")
     target_compile_definitions(amxxpc32 PRIVATE LINUX _LINUX POSIX PAWN_CELL_SIZE=32
         ENABLE_BINRELOC NO_MAIN PAWNC_DLL HAVE_STDINT_H _GNU_SOURCE)

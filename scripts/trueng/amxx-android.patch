@@ -2740,6 +2740,22 @@ index 98785f9..bc543c3 100644
  		} else {
  			g_opt_level &= ~(2);
  		}
+diff --git a/compiler/libpc300/sc1.c b/compiler/libpc300/sc1.c
+index f8d4061..cf652c1 100755
+--- a/compiler/libpc300/sc1.c
++++ b/compiler/libpc300/sc1.c
+@@ -1537,8 +1537,9 @@ static void setconstants(void)
+       add_constant("cellmax",_I32_MAX,sGLOBAL,0);
+       add_constant("cellmin",_I32_MIN,sGLOBAL,0);
+     #else
+-      add_constant("cellmax",LONG_MAX,sGLOBAL,0);
+-      add_constant("cellmin",LONG_MIN,sGLOBAL,0);
++      /* Trueng: Pawn32 limits must not depend on an LP64 host's long width. */
++      add_constant("cellmax",INT32_MAX,sGLOBAL,0);
++      add_constant("cellmin",INT32_MIN,sGLOBAL,0);
+     #endif
+   #elif PAWN_CELL_SIZE==64
+     add_constant("cellbits",64,sGLOBAL,0);
 diff --git a/public/engine_strucs.h b/public/engine_strucs.h
 index 474ed50..36d9ef4 100644
 --- a/public/engine_strucs.h

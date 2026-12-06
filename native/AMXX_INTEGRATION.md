@@ -29,8 +29,9 @@ kontrol edilir.
 
 ## Derleme araçları
 
-Mevcut pipeline CS16Client, Metamod, AMXX ve ardından Xash3D APK'sını derler.
-AMXX için ek araçlar şunlardır:
+Pipeline önce host Pawn derleyicisini, deneme eklentilerini ve sanitizer
+kontrollerini çalıştırır. Ardından CS16Client, Metamod, AMXX ve Xash3D APK'sını
+derler. AMXX için ek araçlar şunlardır:
 
 | Araç | Görevi |
 | --- | --- |
@@ -42,9 +43,12 @@ AMXX için ek araçlar şunlardır:
 | `scripts/trueng/test_pawn_handles.sh` | Gerçek çekirdek tanıtıcı kayıt yapısını host AddressSanitizer/UndefinedBehaviorSanitizer ile sınar |
 | `scripts/trueng/verify_apk.py` | APK'daki ELF mimarilerini, AMXX kütüphanelerini, yönetilen ayarları ve iki standart Pawn eklentisini denetler |
 
-Pawn derleyicisinin bytecode üretimi değiştirilmez. Android çekirdeği bu standart
-çıktıyı çalıştıracak şekilde uyarlanır; eklentileri 64 bit hücrelere yeniden
-derlemek bu yaklaşımın parçası değildir.
+Pawn derleyicisi standart 32 bit hücreli bytecode üretir. Host derlemesinde
+eski kaynakların `constexpr` işlev adıyla uyumlu GNU C11 seçilir; 64 bit Linux
+üzerinde `cellmax` ve `cellmin` sabitleri açıkça `INT32_MAX`/`INT32_MIN` ile
+tanımlanır. Bu host uyumluluk düzeltmeleri de kaynak yamasında kayıtlıdır ve
+sabitlerin üretilen eklentideki değerleri test edilir. Android çekirdeği bu
+standart çıktıyı çalıştıracak şekilde uyarlanır; Pawn hücreleri 32 bit kalır.
 
 | Android ABI | AMXX kütüphanesi |
 | --- | --- |

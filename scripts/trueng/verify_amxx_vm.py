@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""Execute actual patched AMXX VM against official 5488 32-bit Pawn output.
+"""Execute the actual AMXX VM against pinned 5488 32-bit Pawn output.
 
-Build the exact host compiler first with build_amxx_compiler.sh. This check is a
-standalone interpreter test, not an emulation of the GoldSrc plugin lifecycle.
+Build the pinned compiler with its host portability fixes using
+build_amxx_compiler.sh first. This is a standalone interpreter test, not an
+emulation of the GoldSrc plugin lifecycle.
 """
 
 import argparse
@@ -29,7 +30,7 @@ def compile_plugin(compiler: Path, build: Path, name: str, debug: int) -> Path:
     container = plugin.read_bytes()
     magic, version, entries = struct.unpack_from("<IHB", container)
     if (magic, version, entries) != (0x414D5858, 0x0300, 1):
-        raise ValueError("Expected official AMXX container with one entry")
+        raise ValueError("Expected AMXX container with one entry")
     cells, disk_size, image_size, memory_size, offset = struct.unpack_from("<BIIII", container, 7)
     if cells != 4 or offset + disk_size != len(container):
         raise ValueError("Expected one ordinary 32-bit Pawn image")
@@ -75,7 +76,7 @@ def main() -> None:
         str(SOURCE / "amxmodx/natives.cpp"),
         "-ldl", "-lm", "-o", str(executable))
     for debug, paths in zip((0, 3), fixtures):
-        print(f"Executing official compiler -d{debug} fixtures", flush=True)
+        print(f"Executing pinned 5488 host compiler -d{debug} fixtures", flush=True)
         run(str(executable), *(str(path) for path in paths))
 
 

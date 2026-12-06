@@ -145,6 +145,8 @@ static cell run_args(AMX *amx, const char *name, cell a, cell b)
 static void test_vm(const std::vector<unsigned char>& original, bool optimize)
 {
     Vm vm(original, optimize);
+    require(run(&vm.amx, "compiler_cell_limits") == 1,
+            "host compiler emits Pawn32 cellbits/cellmax/cellmin, independent of host long width");
     require(run_arg(&vm.amx, "control_flow", 11) == 752,
             "recursion, branches, loops and switch table");
     require(run_arg(&vm.amx, "native_call", 13) == 40,
@@ -249,7 +251,7 @@ static void test_rejection_and_bindings(const std::vector<unsigned char>& origin
 
     // SYSREQ.D is an internal pointer-encoded instruction, not normal compiler
     // output. A legacy/prepatched image must fail instead of truncating a host
-    // pointer. Replace the initial HALT instruction in a fresh official image.
+    // pointer. Replace the initial HALT instruction in a fresh compiler image.
     std::vector<unsigned char> invalid(vm.image);
     auto *bad_header = reinterpret_cast<AMX_HEADER *>(invalid.data());
     // vm.image is already expanded by the real loader, if it was compact.

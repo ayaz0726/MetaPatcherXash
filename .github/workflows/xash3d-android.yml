@@ -31,6 +31,21 @@ jobs:
       - name: Apply the bundled game launcher changes
         run: python3 scripts/trueng/prepare_engine.py
 
+      - name: Build the 5488 Pawn compiler and test plugins
+        run: |
+          git -C native/amxmodx apply "$GITHUB_WORKSPACE/scripts/trueng/amxx-android.patch"
+          git -C native/amxmodx/public/amtl apply "$GITHUB_WORKSPACE/scripts/trueng/amtl-android.patch"
+          bash scripts/trueng/build_amxx_compiler.sh
+          python3 scripts/trueng/prepare_amxx_assets.py
+
+      - name: Exercise the portable Pawn VM and handle lifecycle
+        env:
+          ASAN_OPTIONS: halt_on_error=1
+          UBSAN_OPTIONS: halt_on_error=1
+        run: |
+          python3 scripts/trueng/verify_amxx_vm.py --sanitize
+          bash scripts/trueng/test_pawn_handles.sh
+
       - name: Install Xash3D Android dependencies
         working-directory: native/xash3d
         run: |
@@ -45,19 +60,6 @@ jobs:
 
       - name: Build AMXX 1.10.0.5488 for Android
         run: bash scripts/trueng/build_amxx_android.sh
-
-      - name: Build the 5488 Pawn compiler and test plugins
-        run: |
-          bash scripts/trueng/build_amxx_compiler.sh
-          python3 scripts/trueng/prepare_amxx_assets.py
-
-      - name: Exercise the portable Pawn VM and handle lifecycle
-        env:
-          ASAN_OPTIONS: halt_on_error=1
-          UBSAN_OPTIONS: halt_on_error=1
-        run: |
-          python3 scripts/trueng/verify_amxx_vm.py --sanitize
-          bash scripts/trueng/test_pawn_handles.sh
 
       - name: Build Xash3D Android APK
         working-directory: native/xash3d
