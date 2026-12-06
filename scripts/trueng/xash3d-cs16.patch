@@ -1,0 +1,2468 @@
+diff --git a/android/app/build.gradle.kts b/android/app/build.gradle.kts
+index 119c66e..1db9865 100644
+--- a/android/app/build.gradle.kts
++++ b/android/app/build.gradle.kts
+@@ -15,7 +15,7 @@ extensions.configure<ApplicationExtension> {
+ 
+ 	defaultConfig {
+ 		applicationId = "su.xash.engine"
+-		versionName = "0.21-" + getGitHash()
++		versionName = "0.21-trueng-amxx5488-1.0-" + getGitHash()
+ 		versionCode = getBuildNum()
+ 		minSdk = 21
+ 		targetSdk = 35
+@@ -121,7 +121,7 @@ extensions.configure<ApplicationExtension> {
+ 		register("continuous") {
+ 			initWith(getByName("release"))
+ 			applicationIdSuffix = ".test"
+-			buildConfigField("boolean", "ENABLE_AUTO_UPDATE", "true")
++			buildConfigField("boolean", "ENABLE_AUTO_UPDATE", "false")
+ 			signingConfig = signingConfigs.getByName("androidDebugKey")
+ 		}
+ 	}
+diff --git a/android/app/src/continuous/res/values/strings.xml b/android/app/src/continuous/res/values/strings.xml
+index fa9fca0..d1d2779 100644
+--- a/android/app/src/continuous/res/values/strings.xml
++++ b/android/app/src/continuous/res/values/strings.xml
+@@ -1,5 +1,5 @@
+ <?xml version="1.0" encoding="utf-8"?>
+ <resources>
+-    <string name="app_name" translatable="false">Xash3D FWGS (Test)</string>
++    <string name="app_name" translatable="false">Trueng Xash3D</string>
+     <string name="authority" translatable="false">su.xash.engine.test.documents</string>
+-</resources>
+\ No newline at end of file
++</resources>
+diff --git a/android/app/src/main/java/su/xash/engine/MainActivity.kt b/android/app/src/main/java/su/xash/engine/MainActivity.kt
+index 0123c7d..9f353f2 100644
+--- a/android/app/src/main/java/su/xash/engine/MainActivity.kt
++++ b/android/app/src/main/java/su/xash/engine/MainActivity.kt
+@@ -20,6 +20,7 @@ import com.google.android.material.dialog.MaterialAlertDialogBuilder
+ import kotlinx.coroutines.launch
+ import su.xash.engine.databinding.ActivityMainBinding
+ import su.xash.engine.model.AppUpdater
++import su.xash.engine.ui.amxx.AmxxFragment
+ import su.xash.engine.util.CrashReports
+ import su.xash.engine.util.dialogContentView
+ import su.xash.engine.util.monospaceTextView
+@@ -224,6 +225,10 @@ class MainActivity : AppCompatActivity() {
+ 	}
+ 
+ 	override fun onSupportNavigateUp(): Boolean {
++		val host = supportFragmentManager.findFragmentById(R.id.fragmentContainerView) as? NavHostFragment
++		val amxx = host?.childFragmentManager?.primaryNavigationFragment as? AmxxFragment
++		if (amxx?.handleBack() == true)
++			return true
+ 		return navController.navigateUp(appBarConfiguration) || super.onSupportNavigateUp()
+ 	}
+ 
+diff --git a/android/app/src/main/java/su/xash/engine/model/AmxxFiles.java b/android/app/src/main/java/su/xash/engine/model/AmxxFiles.java
+new file mode 100644
+index 0000000..7f49f0e
+--- /dev/null
++++ b/android/app/src/main/java/su/xash/engine/model/AmxxFiles.java
+@@ -0,0 +1,398 @@
++package su.xash.engine.model;
++
++import java.io.*;
++import java.nio.charset.StandardCharsets;
++import java.security.MessageDigest;
++import java.security.NoSuchAlgorithmException;
++import java.util.*;
++import java.util.regex.Matcher;
++import java.util.regex.Pattern;
++import java.util.zip.*;
++
++/** Filesystem operations shared by the Android installer and its host tests. */
++public final class AmxxFiles {
++    public static final long MAX_PACKAGE_BYTES = 1024L * 1024 * 1024;
++    public static final int MAX_PLUGIN_BYTES = 16 * 1024 * 1024;
++    public static final int MAX_CONFIG_BYTES = 2 * 1024 * 1024;
++    private static final int MAX_FILES = 20000;
++    private static final Pattern PLUGIN_LINE = Pattern.compile("^([^\\s;]+\\.amxx)(?:\\s+(debug|disabled))?(\\s*;.*)?$", Pattern.CASE_INSENSITIVE);
++
++    private AmxxFiles() {}
++
++    public static final class PluginInfo {
++        public final Set<String> libraries = new LinkedHashSet<>();
++        public final Set<String> natives = new LinkedHashSet<>();
++    }
++
++    public static final class PluginLine {
++        public final String fileName;
++        public final boolean enabled;
++        public final boolean debug;
++        public final boolean blocked;
++        public final String comment;
++        public PluginLine(String fileName, boolean enabled, boolean debug) {
++            this(fileName, enabled, debug, false, "");
++        }
++        private PluginLine(String fileName, boolean enabled, boolean debug, boolean blocked, String comment) {
++            this.fileName = fileName; this.enabled = enabled; this.debug = debug; this.blocked = blocked; this.comment = comment;
++        }
++        public String render() { return (enabled ? "" : "; ") + fileName + (debug ? " debug" : "") + comment; }
++    }
++
++    public static final class Item {
++        public final String scope;
++        public final String path;
++        public final File staged;
++        public Item(String scope, String path, File staged) {
++            this.scope = scope; this.path = path; this.staged = staged;
++        }
++    }
++
++    public static final class StagedPackage {
++        public final List<Item> items = new ArrayList<>();
++        public final List<String> warnings = new ArrayList<>();
++        public final LinkedHashSet<String> plugins = new LinkedHashSet<>();
++        public boolean gameFiles;
++    }
++
++    public static void mkdir(File file) throws IOException {
++        if (!file.isDirectory() && !file.mkdirs()) throw new IOException("Klasör oluşturulamadı: " + file.getName());
++    }
++
++    public static String relativePath(String raw) throws IOException {
++        String path = raw.replace('\\', '/');
++        if (path.isEmpty() || path.length() > 512 || path.startsWith("/") || path.indexOf(':') >= 0 || path.indexOf('\0') >= 0)
++            throw new IOException("Paket geçersiz bir dosya yolu içeriyor.");
++        for (String part : path.split("/", -1)) {
++            if (part.isEmpty() || part.equals(".") || part.equals("..") || part.length() > 240 || part.startsWith(".trueng"))
++                throw new IOException("Paket geçersiz bir dosya yolu içeriyor: " + raw);
++            for (int i = 0; i < part.length(); ++i)
++                if (Character.isISOControl(part.charAt(i))) throw new IOException("Dosya adı kontrol karakteri içeriyor.");
++        }
++        return path;
++    }
++
++    public static File inside(File root, String relative) throws IOException {
++        String clean = relativePath(relative);
++        File base = root.getCanonicalFile();
++        File target = new File(base, clean).getCanonicalFile();
++        if (!target.getPath().startsWith(base.getPath() + File.separator)) throw new IOException("Dosya yolu kurulum klasörünün dışında.");
++        return target;
++    }
++
++    public static long copy(InputStream input, OutputStream output, long limit) throws IOException {
++        byte[] buffer = new byte[32768];
++        long total = 0;
++        for (int count; (count = input.read(buffer)) != -1;) {
++            total += count;
++            if (total > limit) throw new IOException("Dosya veya paket boyut sınırını aşıyor.");
++            output.write(buffer, 0, count);
++        }
++        return total;
++    }
++
++    public static byte[] read(File file, int max) throws IOException {
++        try (InputStream input = new FileInputStream(file); ByteArrayOutputStream output = new ByteArrayOutputStream()) {
++            copy(input, output, max); return output.toByteArray();
++        }
++    }
++
++    public static void write(File file, byte[] content) throws IOException {
++        mkdir(file.getParentFile());
++        File temporary = File.createTempFile(".trueng-write-", ".tmp", file.getParentFile());
++        try {
++            try (FileOutputStream output = new FileOutputStream(temporary)) {
++                output.write(content); output.getFD().sync();
++            }
++            if (!temporary.renameTo(file)) throw new IOException("Dosya kaydedilemedi: " + file.getName());
++        } finally { temporary.delete(); }
++    }
++
++    public static void copyFile(File source, File destination) throws IOException {
++        mkdir(destination.getParentFile());
++        File temporary = File.createTempFile(".trueng-copy-", ".tmp", destination.getParentFile());
++        try {
++            try (InputStream input = new FileInputStream(source); FileOutputStream output = new FileOutputStream(temporary)) {
++                copy(input, output, MAX_PACKAGE_BYTES); output.getFD().sync();
++            }
++            if (!temporary.renameTo(destination)) throw new IOException("Dosya kurulamıyor: " + destination.getName());
++        } finally { temporary.delete(); }
++    }
++
++    public static String hash(File file) throws IOException {
++        try {
++            MessageDigest digest = MessageDigest.getInstance("SHA-256");
++            try (InputStream input = new FileInputStream(file)) {
++                byte[] bytes = new byte[32768];
++                for (int count; (count = input.read(bytes)) != -1;) digest.update(bytes, 0, count);
++            }
++            StringBuilder result = new StringBuilder();
++            for (byte value : digest.digest()) result.append(String.format(Locale.ROOT, "%02x", value & 255));
++            return result.toString();
++        } catch (NoSuchAlgorithmException error) { throw new IOException(error); }
++    }
++
++    public static Properties properties(File file) throws IOException {
++        Properties values = new Properties();
++        if (file.isFile()) try (InputStream input = new FileInputStream(file)) { values.load(input); }
++        return values;
++    }
++
++    public static void saveProperties(File file, Properties values) throws IOException {
++        ByteArrayOutputStream bytes = new ByteArrayOutputStream(); values.store(bytes, "Trueng AMXX"); write(file, bytes.toByteArray());
++    }
++
++    private static int integer(byte[] data, int offset) throws IOException {
++        if (offset < 0 || offset > data.length - 4) throw new IOException("AMXX dosyası eksik veya bozuk.");
++        return (data[offset] & 255) | ((data[offset + 1] & 255) << 8) | ((data[offset + 2] & 255) << 16) | ((data[offset + 3] & 255) << 24);
++    }
++
++    private static void names(byte[] image, int start, int end, int recordSize, int code, Set<String> output) throws IOException {
++        if (start < 56 || end < start || end > code || recordSize != 8 || (end - start) % recordSize != 0)
++            throw new IOException("AMXX işlev tablosu geçersiz.");
++        for (int entry = start; entry < end; entry += recordSize) {
++            int name = integer(image, entry + 4);
++            if (name < 56 || name >= code) throw new IOException("AMXX ad tablosu geçersiz.");
++            int last = name;
++            while (last < code && image[last] != 0 && last - name < 1024) ++last;
++            if (last == code || image[last] != 0) throw new IOException("AMXX ad tablosu tamamlanmamış.");
++            output.add(new String(image, name, last - name, StandardCharsets.UTF_8));
++        }
++    }
++
++    public static PluginInfo inspectPlugin(File plugin) throws IOException {
++        byte[] bytes = read(plugin, MAX_PLUGIN_BYTES);
++        if (bytes.length < 24 || integer(bytes, 0) != 0x414d5858) throw new IOException("Geçerli, derlenmiş bir .amxx dosyası seç.");
++        int version = (bytes[4] & 255) | ((bytes[5] & 255) << 8);
++        int sections = bytes[6] & 255;
++        if (version > 0x0300 || sections == 0 || sections > 16 || 7 + sections * 17 > bytes.length)
++            throw new IOException("AMXX paket sürümü veya başlığı desteklenmiyor.");
++        byte[] image = null;
++        int declaredMemory = -1;
++        for (int section = 0; section < sections; ++section) {
++            int header = 7 + section * 17;
++            if ((bytes[header] & 255) != 4) continue;
++            int compressed = integer(bytes, header + 1), length = integer(bytes, header + 5);
++            int memory = integer(bytes, header + 9), offset = integer(bytes, header + 13);
++            if (compressed <= 0 || length < 56 || length > MAX_PLUGIN_BYTES || memory < 56 || memory > 256 * 1024 * 1024 || offset < 7 + sections * 17 || offset > bytes.length - compressed)
++                throw new IOException("AMXX boyut bilgisi geçersiz.");
++            declaredMemory = memory;
++            Inflater inflater = new Inflater();
++            try {
++                inflater.setInput(bytes, offset, compressed); image = new byte[length]; int used = 0;
++                while (used < length && !inflater.finished()) {
++                    int count = inflater.inflate(image, used, length - used);
++                    if (count == 0) break;
++                    used += count;
++                }
++                if (used == length && !inflater.finished()) {
++                    byte[] extra = new byte[1];
++                    if (inflater.inflate(extra) != 0) throw new IOException("AMXX görüntü boyutu yanlış.");
++                }
++                if (used != length || !inflater.finished() || inflater.getRemaining() != 0) throw new IOException("AMXX içeriği eksik veya bozuk.");
++            } catch (DataFormatException error) { throw new IOException("AMXX içeriği açılamadı.", error); }
++            finally { inflater.end(); }
++            break;
++        }
++        if (image == null) throw new IOException("Bu eklenti standart 32 bit Pawn hücreleriyle derlenmeli.");
++        if (((image[4] & 255) | ((image[5] & 255) << 8)) != 0xf1e0) throw new IOException("AMXX bytecode başlığı geçersiz.");
++        int record = (image[10] & 255) | ((image[11] & 255) << 8);
++        int code = integer(image, 12);
++        int fileSize = integer(image, 0), data = integer(image, 16);
++        int heap = integer(image, 20), stack = integer(image, 24);
++        // Debug records follow the executable image and may make the file
++        // larger than its runtime memory. Compare memory with stp, not with
++        // the length of the debug-bearing file.
++        if (code < 56 || code > fileSize || fileSize > image.length || data < code || heap < data || stack < heap || stack > declaredMemory || (stack & 3) != 0)
++            throw new IOException("AMXX kod veya bellek sınırı geçersiz.");
++        PluginInfo info = new PluginInfo();
++        names(image, integer(image, 36), integer(image, 40), record, code, info.natives);
++        names(image, integer(image, 40), integer(image, 44), record, code, info.libraries);
++        Set<String> tags = new LinkedHashSet<>();
++        names(image, integer(image, 48), integer(image, 52), record, code, tags);
++        for (String tag : tags) {
++            if (tag.startsWith("?rl_")) info.libraries.add(tag.substring(4));
++            if (tag.startsWith("?rc_")) info.libraries.add(tag.substring(4));
++        }
++        info.libraries.remove("float"); info.libraries.remove("amxmodx");
++        return info;
++    }
++
++    public static PluginLine pluginLine(String raw) throws IOException {
++        String text = raw.trim(); boolean enabled = !text.startsWith(";");
++        if (!enabled) text = text.substring(1).trim();
++        Matcher match = PLUGIN_LINE.matcher(text);
++        if (!match.matches()) return null;
++        boolean blocked = enabled && "disabled".equals(match.group(2));
++        return new PluginLine(relativePath(match.group(1)), enabled && !blocked, "debug".equals(match.group(2)), blocked, match.group(3) == null ? "" : match.group(3));
++    }
++
++    public static List<PluginLine> pluginLines(String text) throws IOException {
++        List<PluginLine> lines = new ArrayList<>();
++        for (String raw : text.split("\\r?\\n")) { PluginLine line = pluginLine(raw); if (line != null) lines.add(line); }
++        return lines;
++    }
++
++    public static List<File> pluginLists(File root) throws IOException {
++        List<File> result = new ArrayList<>(); result.add(inside(root, "configs/plugins.ini"));
++        File configs = inside(root, "configs");
++        collectPluginLists(configs, result, false); collectPluginLists(new File(configs, "maps"), result, true);
++        return result;
++    }
++
++    private static void collectPluginLists(File directory, List<File> result, boolean maps) {
++        File[] files = directory.listFiles(); if (files == null) return;
++        Arrays.sort(files);
++        for (File file : files) if (file.isFile() && file.getName().startsWith("plugins-") && file.getName().endsWith(".ini")) result.add(file);
++    }
++
++    public static void setEnabled(File root, String name, boolean enabled) throws IOException {
++        name = relativePath(name); boolean found = false;
++        for (File config : pluginLists(root)) {
++            if (!config.isFile()) continue;
++            String text = new String(read(config, MAX_CONFIG_BYTES), StandardCharsets.UTF_8);
++            StringBuilder updated = new StringBuilder(); boolean changed = false;
++            String[] lines = text.split("\\r?\\n", -1);
++            for (int i = 0; i < lines.length; ++i) {
++                String raw = lines[i];
++                PluginLine line = pluginLine(raw);
++                if (line != null && line.fileName.equals(name)) {
++                    raw = new PluginLine(name, enabled, line.debug, false, line.comment).render(); changed = true; found = true;
++                }
++                updated.append(raw);
++                if (i + 1 < lines.length) updated.append('\n');
++            }
++            if (changed) write(config, updated.toString().getBytes(StandardCharsets.UTF_8));
++        }
++        if (!found) {
++            File config = inside(root, "configs/plugins.ini");
++            String text = config.isFile() ? new String(read(config, MAX_CONFIG_BYTES), StandardCharsets.UTF_8) : "";
++            write(config, (text + "\n" + new PluginLine(name, enabled, false).render() + "\n").getBytes(StandardCharsets.UTF_8));
++        }
++    }
++
++    public static StagedPackage stage(InputStream source, String displayName, File staging) throws IOException {
++        mkdir(staging); StagedPackage result = new StagedPackage();
++        String lower = displayName.toLowerCase(Locale.ROOT);
++        if (lower.endsWith(".amxx")) {
++            String name = relativePath(displayName);
++            if (name.indexOf('/') >= 0) throw new IOException("Eklenti dosya adı geçersiz.");
++            File file = inside(staging, "files/amxx/plugins/" + name);
++            mkdir(file.getParentFile());
++            try (OutputStream out = new FileOutputStream(file)) { copy(source, out, MAX_PLUGIN_BYTES); }
++            inspectPlugin(file); result.items.add(new Item("amxx", "plugins/" + name, file)); result.plugins.add(name);
++        } else if (lower.endsWith(".zip")) {
++            Set<String> paths = new HashSet<>(); long total = 0; int entries = 0, skippedNative = 0, ignored = 0;
++            try (ZipInputStream zip = new ZipInputStream(source)) {
++                for (ZipEntry entry; (entry = zip.getNextEntry()) != null;) {
++                    if (++entries > MAX_FILES) throw new IOException("ZIP çok fazla dosya içeriyor.");
++                    String raw = entry.getName().replace('\\', '/');
++                    if (entry.isDirectory()) { relativePath(raw.replaceAll("/+$", "")); zip.closeEntry(); continue; }
++                    String clean = relativePath(raw), key = clean.toLowerCase(Locale.ROOT);
++                    if (key.endsWith(".so") || key.endsWith(".dll") || key.endsWith(".exe") || key.endsWith(".dylib")) {
++                        ++skippedNative; total += copy(zip, new NullOutputStream(), MAX_PACKAGE_BYTES - total); zip.closeEntry(); continue;
++                    }
++                    String[] mapped = mapPackagePath(clean);
++                    if (mapped == null) { ++ignored; total += copy(zip, new NullOutputStream(), MAX_PACKAGE_BYTES - total); zip.closeEntry(); continue; }
++                    String target = mapped[0] + "/" + mapped[1];
++                    if (!paths.add(target.toLowerCase(Locale.ROOT))) throw new IOException("ZIP aynı dosyayı birden fazla kez içeriyor: " + mapped[1]);
++                    File output = inside(staging, "files/" + target); mkdir(output.getParentFile());
++                    try (OutputStream stream = new FileOutputStream(output)) { total += copy(zip, stream, Math.min(256L * 1024 * 1024, MAX_PACKAGE_BYTES - total)); }
++                    if (mapped[0].equals("amxx") && mapped[1].startsWith("plugins/") && key.endsWith(".amxx")) {
++                        inspectPlugin(output); result.plugins.add(mapped[1].substring(8));
++                    }
++                    result.items.add(new Item(mapped[0], mapped[1], output));
++                    result.gameFiles |= mapped[0].equals("game"); zip.closeEntry();
++                }
++            }
++            if (skippedNative > 0) result.warnings.add(skippedNative + " platforma özel kütüphane atlandı. Uygulamanın Android modülleri kullanılacak.");
++            if (ignored > 0) result.warnings.add(ignored + " kurulum dışı dosya atlandı (ör. açıklama dosyaları).");
++        } else throw new IOException("Derlenmiş bir .amxx dosyası veya ZIP paketi seç.");
++        if (result.items.isEmpty()) throw new IOException("Pakette kurulabilecek AMXX veya oyun dosyası bulunamadı.");
++        return result;
++    }
++
++    private static String[] mapPackagePath(String path) throws IOException {
++        String lower = path.toLowerCase(Locale.ROOT);
++        int marker = lower.indexOf("addons/amxmodx/");
++        if (marker >= 0) return mapAmxx(path.substring(marker + "addons/amxmodx/".length()));
++        marker = lower.indexOf("cstrike/");
++        if (marker >= 0) path = path.substring(marker + 8);
++        else if (lower.startsWith("amxmodx/")) path = path.substring(8);
++        else {
++            String[] segments = path.split("/");
++            Set<String> roots = new HashSet<>(Arrays.asList("plugins", "configs", "data", "scripting", "gamedata", "models", "sound", "sprites", "maps", "gfx", "events", "overviews", "resource"));
++            for (int i = 0, offset = 0; i < segments.length - 1; offset += segments[i++].length() + 1) {
++                if (roots.contains(segments[i].toLowerCase(Locale.ROOT))) { path = path.substring(offset); break; }
++            }
++        }
++        int slash = path.indexOf('/');
++        if (slash >= 0) path = path.substring(0, slash).toLowerCase(Locale.ROOT) + path.substring(slash);
++        String[] amxx = mapAmxx(path); if (amxx != null) return amxx;
++        String first = path.substring(0, path.indexOf('/') >= 0 ? path.indexOf('/') : path.length()).toLowerCase(Locale.ROOT);
++        if (Arrays.asList("models", "sound", "sprites", "maps", "gfx", "events", "overviews", "resource").contains(first))
++            return new String[]{"game", relativePath(path)};
++        if (path.indexOf('/') < 0 && (lower.endsWith(".cfg") || lower.endsWith(".res") || lower.endsWith(".wad")))
++            return new String[]{"game", relativePath(path)};
++        if (path.indexOf('/') < 0 && path.toLowerCase(Locale.ROOT).endsWith(".amxx"))
++            return new String[]{"amxx", "plugins/" + relativePath(path)};
++        return null;
++    }
++
++    private static String[] mapAmxx(String path) throws IOException {
++        int slash = path.indexOf('/');
++        if (slash >= 0) path = path.substring(0, slash).toLowerCase(Locale.ROOT) + path.substring(slash);
++        String lower = path.toLowerCase(Locale.ROOT);
++        if (lower.startsWith("plugins/") && lower.endsWith(".amxx")) return new String[]{"amxx", relativePath(path)};
++        if (lower.startsWith("configs/") || lower.startsWith("data/") || lower.startsWith("scripting/")) return new String[]{"amxx", relativePath(path)};
++        if (lower.startsWith("gamedata/")) return new String[]{"amxx", "data/" + relativePath(path)};
++        return null;
++    }
++
++    private static final class NullOutputStream extends OutputStream {
++        @Override public void write(int value) {}
++        @Override public void write(byte[] values, int offset, int count) {}
++    }
++
++    /** Journal before each mutation; a failed or interrupted install is rolled back. */
++    public static void install(List<Item> items, File amxxRoot, File gameRoot, File transaction) throws IOException {
++        mkdir(transaction); File journal = new File(transaction, "journal.properties");
++        if (journal.isFile()) throw new IOException("Önce önceki kurulum kurtarılmalı.");
++        Properties state = new Properties(); state.setProperty("gameRoot", gameRoot.getCanonicalPath());
++        state.setProperty("committed", "false"); state.setProperty("count", "0"); saveProperties(journal, state);
++        try {
++            for (int i = 0; i < items.size(); ++i) {
++                Item item = items.get(i); File root = item.scope.equals("amxx") ? amxxRoot : gameRoot;
++                File destination = inside(root, item.path), backup = new File(transaction, "before/" + i);
++                boolean existed = destination.exists();
++                if (existed && !destination.isFile()) throw new IOException("Hedef bir dosya değil: " + item.path);
++                if (existed) copyFile(destination, backup);
++                state.setProperty(i + ".scope", item.scope); state.setProperty(i + ".path", item.path);
++                state.setProperty(i + ".existed", Boolean.toString(existed)); state.setProperty("count", Integer.toString(i + 1));
++                saveProperties(journal, state);
++                if (item.staged == null) {
++                    if (destination.exists() && !destination.delete()) throw new IOException("Dosya kaldırılamadı: " + item.path);
++                } else copyFile(item.staged, destination);
++            }
++            state.setProperty("committed", "true"); saveProperties(journal, state);
++        } catch (IOException | RuntimeException error) {
++            try { recover(amxxRoot, transaction); } catch (IOException rollback) { error.addSuppressed(rollback); }
++            throw error;
++        }
++    }
++
++    public static boolean recover(File amxxRoot, File transaction) throws IOException {
++        File journal = new File(transaction, "journal.properties"); if (!journal.isFile()) return false;
++        Properties state = properties(journal); if (Boolean.parseBoolean(state.getProperty("committed"))) return false;
++        File gameRoot = new File(state.getProperty("gameRoot")); int count = Integer.parseInt(state.getProperty("count", "0"));
++        if (count < 0 || count > MAX_FILES + 100) throw new IOException("Kurulum kurtarma kaydı geçersiz.");
++        for (int i = count - 1; i >= 0; --i) {
++            File root = "amxx".equals(state.getProperty(i + ".scope")) ? amxxRoot : gameRoot;
++            File target = inside(root, state.getProperty(i + ".path"));
++            if (Boolean.parseBoolean(state.getProperty(i + ".existed"))) copyFile(new File(transaction, "before/" + i), target);
++            else if (target.exists() && !target.delete()) throw new IOException("Yarım kalan kurulum geri alınamadı: " + target.getName());
++        }
++        state.setProperty("committed", "true"); state.setProperty("rolledBack", "true"); saveProperties(journal, state);
++        return true;
++    }
++}
+diff --git a/android/app/src/main/java/su/xash/engine/model/AmxxRepository.kt b/android/app/src/main/java/su/xash/engine/model/AmxxRepository.kt
+new file mode 100644
+index 0000000..165f754
+--- /dev/null
++++ b/android/app/src/main/java/su/xash/engine/model/AmxxRepository.kt
+@@ -0,0 +1,326 @@
++package su.xash.engine.model
++
++import android.content.Context
++import android.net.Uri
++import android.provider.OpenableColumns
++import org.json.JSONObject
++import su.xash.engine.util.Prefs
++import java.io.File
++import java.io.IOException
++import java.util.Locale
++import java.util.Properties
++import java.util.UUID
++import java.util.zip.ZipEntry
++import java.util.zip.ZipOutputStream
++
++/** Single owner of persistent AMXX files. All public operations run on an IO dispatcher. */
++internal object AmxxRepository {
++    private const val ASSETS = "trueng/amxx"
++    private const val DIRECTORY = "trueng/amxx-1.10.0.5488"
++    private val oldProbes = setOf("trueng_native_provider.amxx", "trueng_amxx_smoke.amxx")
++    private var preparedRoot: String? = null
++
++    data class PluginEntry(val fileName: String, val enabled: Boolean, val bundled: Boolean, val sizeBytes: Long, val detail: String)
++    data class ModuleEntry(val name: String, val available: Boolean, val detail: String)
++    data class Snapshot(val plugins: List<PluginEntry>, val modules: List<ModuleEntry>, val summary: String)
++    data class ImportPreview(val id: String, val title: String, val pluginNames: List<String>, val fileCount: Int, val replacedCount: Int, val warnings: List<String>)
++    data class ImportResult(val message: String)
++
++    // Share the ordinary CS addons folder with ZArchiver and the native runtime.
++    private fun root(context: Context) = File(game(context), "addons/amxmodx")
++    private fun game(context: Context) = File(Prefs.getGamePath(context), "cstrike")
++    private fun previews(context: Context) = File(context.cacheDir, "amxx-imports")
++    private fun transactions(context: Context) = File(context.filesDir, "trueng/amxx-backups")
++
++    @Synchronized
++    fun prepare(context: Context): File {
++        val directory = root(context)
++        AmxxFiles.mkdir(directory)
++        // Preserve previously installed private plugins when upgrading to the
++        // public game tree. Existing external files always win.
++        val oldRoot = File(context.filesDir, DIRECTORY)
++        if (!File(directory, ".trueng-assets.properties").exists() && oldRoot.isDirectory) {
++            oldRoot.walkTopDown()
++                .onEnter { !java.nio.file.Files.isSymbolicLink(it.toPath()) }
++                .filter { it.isFile }
++                .forEach { source ->
++                    val relative = source.relativeTo(oldRoot).invariantSeparatorsPath
++                    val destination = AmxxFiles.inside(directory, relative)
++                    if (!destination.exists()) AmxxFiles.copyFile(source, destination)
++                }
++        }
++        transactions(context).listFiles()?.filter { it.isDirectory }?.forEach { AmxxFiles.recover(directory, it) }
++        if (preparedRoot == directory.absolutePath && File(directory, ".trueng-assets.properties").isFile) return directory
++        val hashesFile = File(directory, ".trueng-assets.properties")
++        val previous = AmxxFiles.properties(hashesFile)
++        val current = Properties()
++        val pluginConfig = File(directory, "configs/plugins.ini")
++        val legacy = !hashesFile.exists() && pluginConfig.isFile &&
++            AmxxFiles.pluginLines(pluginConfig.readText()).map { it.fileName }.toSet().let {
++                it.containsAll(oldProbes) && it.all { name -> name in oldProbes || name == "adminhelp.amxx" || name == "multilingual.amxx" }
++            }
++
++        fun copyTree(asset: String, relative: String) {
++            val children = context.assets.list(asset).orEmpty()
++            if (children.isNotEmpty()) {
++                children.forEach { copyTree("$asset/$it", if (relative.isEmpty()) it else "$relative/$it") }
++                return
++            }
++            if (relative.isEmpty()) throw IOException("APK içinde AMXX kaynakları bulunamadı.")
++            val destination = AmxxFiles.inside(directory, relative)
++            val temporary = File.createTempFile("amxx-asset-", ".tmp", context.cacheDir)
++            try {
++                context.assets.open(asset).use { input -> temporary.outputStream().use { output -> AmxxFiles.copy(input, output, AmxxFiles.MAX_PACKAGE_BYTES) } }
++                val shippedHash = AmxxFiles.hash(temporary)
++                val oldHash = previous.getProperty(relative)
++                val oldManagedConfig = legacy && relative in setOf("configs/plugins.ini", "configs/modules.ini", "configs/core.ini", "configs/amxx.cfg") &&
++                    destination.isFile && (relative == "configs/plugins.ini" || destination.readText().contains("Trueng AMXX") || destination.readText().contains("This milestone") || destination.readText().contains("Paths are supplied"))
++                if (!destination.exists() || relative == "distribution.json" || oldManagedConfig || (oldHash != null && AmxxFiles.hash(destination) == oldHash)) {
++                    if (oldManagedConfig) AmxxFiles.copyFile(destination, File(transactions(context), "migration-commands1/$relative"))
++                    // User-modified files are preserved; unchanged bundled files receive APK updates.
++                    if (!destination.isFile || AmxxFiles.hash(destination) != shippedHash) AmxxFiles.copyFile(temporary, destination)
++                }
++                current.setProperty(relative, shippedHash)
++            } finally { temporary.delete() }
++        }
++        copyTree(ASSETS, "")
++        AmxxFiles.saveProperties(hashesFile, current)
++        listOf("plugins", "configs/maps", "configs/plugins", "data", "logs", "modules", "custom").forEach { AmxxFiles.mkdir(File(directory, it)) }
++        preparedRoot = directory.absolutePath
++        return directory
++    }
++
++    private fun bundledNames(context: Context): Set<String> {
++        val names = LinkedHashSet<String>()
++        fun scan(asset: String, relative: String) {
++            context.assets.list(asset).orEmpty().forEach { child ->
++                val name = if (relative.isEmpty()) child else "$relative/$child"
++                if (child.endsWith(".amxx", true)) names.add(name) else scan("$asset/$child", name)
++            }
++        }
++        scan("$ASSETS/plugins", "")
++        return names
++    }
++
++    private fun moduleEntries(context: Context): List<ModuleEntry> {
++        val packaged = File(context.applicationInfo.nativeLibraryDir).list().orEmpty()
++        val metadata = runCatching { JSONObject(context.assets.open("$ASSETS/distribution.json").bufferedReader().use { it.readText() }) }.getOrNull()
++        val modules = metadata?.optJSONArray("modules")
++        val found = LinkedHashMap<String, String>()
++        if (modules != null) for (index in 0 until modules.length()) {
++            val item = modules.optJSONObject(index)
++            if (item != null) found[item.getString("name")] = item.optString("detail", "AMX Mod X 1.10.0.5488")
++            else found[modules.getString(index)] = "AMX Mod X 1.10.0.5488"
++        }
++        packaged.forEach { name ->
++            Regex("lib(.+)_amxx_android_[^.]+\\.so").matchEntire(name)?.let { match ->
++                found.getOrPut(match.groupValues[1]) { "AMX Mod X 1.10.0.5488" }
++            }
++        }
++        return found.map { (name, detail) ->
++            val present = packaged.any { it.startsWith("lib${name}_amxx_android_") && it.endsWith(".so") }
++            ModuleEntry(name, present, if (present) detail else "Bu cihaz için modül kütüphanesi APK'da bulunamadı.")
++        }
++    }
++
++    private fun dependencyNotes(info: AmxxFiles.PluginInfo, modules: List<ModuleEntry>): List<String> {
++        val available = modules.filter { it.available }.map { it.name.lowercase(Locale.ROOT) }.toMutableSet()
++        if ("sqlite" in available || "mysql" in available) available.addAll(listOf("sqlx", "dbi"))
++        available.addAll(listOf("amxmodx", "float", "core", "amxmisc"))
++        return info.libraries.filter { it.lowercase(Locale.ROOT) !in available }.map {
++            "$it bağımlılığı paketlenmiş modüllerde bulunamadı; başka bir eklenti tarafından sağlanması gerekebilir."
++        }
++    }
++
++    @Synchronized
++    fun snapshot(context: Context): Snapshot {
++        val directory = prepare(context)
++        val bundled = bundledNames(context)
++        val states = LinkedHashMap<String, Boolean>()
++        val globalBlocks = LinkedHashSet<String>()
++        AmxxFiles.pluginLists(directory).filter { it.isFile }.forEach { config ->
++            AmxxFiles.pluginLines(String(AmxxFiles.read(config, AmxxFiles.MAX_CONFIG_BYTES), Charsets.UTF_8)).forEach {
++                states[it.fileName] = (states[it.fileName] ?: false) || it.enabled
++                if (it.blocked && config.parentFile == File(directory, "configs")) globalBlocks.add(it.fileName)
++            }
++        }
++        globalBlocks.forEach { states[it] = false }
++        File(directory, "plugins").walkTopDown().filter { it.isFile && it.extension.equals("amxx", true) }.forEach {
++            states.getOrPut(it.relativeTo(File(directory, "plugins")).invariantSeparatorsPath) { false }
++        }
++        val modules = moduleEntries(context)
++        val report = runCatching { JSONObject(File(directory, "data/trueng-status.json").readText()) }.getOrNull()
++        val reported = HashMap<String, String>()
++        report?.optJSONArray("plugins")?.let { array ->
++            for (i in 0 until array.length()) {
++                val item = array.getJSONObject(i)
++                reported[item.getString("file")] = "Son oyun: ${item.optString("status")}" + item.optString("error").takeIf { it.isNotBlank() }?.let { " — $it" }.orEmpty()
++            }
++        }
++        val plugins = states.map { (name, enabled) ->
++            val file = AmxxFiles.inside(File(directory, "plugins"), name)
++            val detail = if (!file.isFile) "Eklenti dosyası bulunamadı." else runCatching {
++                val info = AmxxFiles.inspectPlugin(file)
++                val notes = dependencyNotes(info, modules)
++                listOfNotNull(reported[name], notes.takeIf { it.isNotEmpty() }?.joinToString("\n")).joinToString("\n")
++                    .ifBlank { "Standart .amxx dosyası. Çalışma sonucu oyunda kontrol edilir." }
++            }.getOrElse { it.message ?: "Eklenti dosyası okunamadı." }
++            PluginEntry(name, enabled, name in bundled, if (file.isFile) file.length() else 0, detail)
++        }
++        return Snapshot(plugins, modules, "AMX Mod X 1.10.0.5488 · ${plugins.count { it.enabled }} eklenti açılışta yüklenecek\nDeğişiklikler yeni oyun başlatıldığında uygulanır.")
++    }
++
++    private fun previewDirectory(context: Context, id: String): File {
++        if (runCatching { UUID.fromString(id).toString() == id }.getOrDefault(false).not()) throw IOException("Kurulum önizlemesi geçersiz.")
++        return File(previews(context), id)
++    }
++
++    @Synchronized
++    fun previewImport(context: Context, uri: Uri): ImportPreview {
++        val directory = prepare(context)
++        val title = context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
++            if (cursor.moveToFirst()) cursor.getString(0) else null
++        } ?: uri.lastPathSegment?.substringAfterLast('/') ?: throw IOException("Dosya adı okunamadı.")
++        val id = UUID.randomUUID().toString()
++        val staging = previewDirectory(context, id)
++        try {
++            val staged = context.contentResolver.openInputStream(uri)?.use { AmxxFiles.stage(it, title, staging) } ?: throw IOException("Seçilen dosya açılamadı.")
++            val modules = moduleEntries(context)
++            val warnings = staged.warnings.toMutableList()
++            staged.items.filter { it.scope == "amxx" && it.path.startsWith("plugins/") }.forEach {
++                dependencyNotes(AmxxFiles.inspectPlugin(it.staged), modules).forEach { note -> warnings.add("${it.path.substringAfter("plugins/")}: $note") }
++            }
++            if (staged.gameFiles && (!game(context).isDirectory || !game(context).canWrite()))
++                throw IOException("Bu paket oyun dosyaları içeriyor. Önce yazılabilir xash oyun klasörünü seç; içinde cstrike klasörü bulunmalı.")
++
++            val mentioned = LinkedHashSet<String>()
++            staged.items.filter { it.scope == "amxx" && isPluginConfig(it.path) }.forEach { item ->
++                AmxxFiles.pluginLines(String(AmxxFiles.read(item.staged, AmxxFiles.MAX_CONFIG_BYTES), Charsets.UTF_8)).forEach { mentioned.add(it.fileName) }
++            }
++            val addToMain = staged.plugins.filter { it !in mentioned }
++            if (addToMain.isNotEmpty()) {
++                var main = staged.items.find { it.scope == "amxx" && it.path == "configs/plugins.ini" }
++                if (main == null) {
++                    val output = AmxxFiles.inside(staging, "files/amxx/configs/plugins.ini")
++                    val current = File(directory, "configs/plugins.ini")
++                    AmxxFiles.write(output, if (current.isFile) AmxxFiles.read(current, AmxxFiles.MAX_CONFIG_BYTES) else ByteArray(0))
++                    main = AmxxFiles.Item("amxx", "configs/plugins.ini", output)
++                    staged.items.add(main)
++                }
++                var content = main.staged.readText()
++                val already = AmxxFiles.pluginLines(content).map { it.fileName }.toSet()
++                for (name in addToMain) if (name !in already) content += "\n$name\n"
++                AmxxFiles.write(main.staged, content.toByteArray())
++            }
++            val values = Properties()
++            values.setProperty("title", title); values.setProperty("gameRoot", game(context).canonicalPath)
++            values.setProperty("count", staged.items.size.toString())
++            var replaced = 0
++            staged.items.forEachIndexed { index, item ->
++                values.setProperty("$index.scope", item.scope); values.setProperty("$index.path", item.path)
++                values.setProperty("$index.hash", AmxxFiles.hash(item.staged))
++                val target = AmxxFiles.inside(if (item.scope == "amxx") directory else game(context), item.path)
++                if (target.exists()) replaced++
++                values.setProperty("$index.before", if (target.isFile) AmxxFiles.hash(target) else "absent")
++            }
++            AmxxFiles.saveProperties(File(staging, "preview.properties"), values)
++            return ImportPreview(id, title, staged.plugins.toList(), staged.items.size, replaced, warnings.distinct())
++        } catch (error: Exception) { staging.deleteRecursively(); throw error }
++    }
++
++    private fun isPluginConfig(path: String): Boolean {
++        val fileName = path.substringAfterLast('/')
++        return path.startsWith("configs/") && (fileName == "plugins.ini" || fileName.startsWith("plugins-") && fileName.endsWith(".ini"))
++    }
++
++    @Synchronized
++    fun install(context: Context, previewId: String): ImportResult {
++        val directory = prepare(context)
++        val staging = previewDirectory(context, previewId)
++        val manifest = File(staging, "preview.properties")
++        if (!manifest.isFile) throw IOException("Önizleme artık mevcut değil. Dosyayı yeniden seç.")
++        val values = AmxxFiles.properties(manifest)
++        if (values.getProperty("gameRoot") != game(context).canonicalPath) throw IOException("Oyun klasörü değişti. Paketi yeniden seç.")
++        val count = values.getProperty("count").toInt()
++        if (count !in 1..20001) throw IOException("Kurulum listesi geçersiz.")
++        val items = (0 until count).map { index ->
++            val scope = values.getProperty("$index.scope"); val path = values.getProperty("$index.path")
++            if (scope != "amxx" && scope != "game") throw IOException("Kurulum hedefi geçersiz.")
++            val file = AmxxFiles.inside(staging, "files/$scope/$path")
++            if (AmxxFiles.hash(file) != values.getProperty("$index.hash")) throw IOException("Önizleme dosyası değişti. Paketi yeniden seç.")
++            val target = AmxxFiles.inside(if (scope == "amxx") directory else game(context), path)
++            val before = if (target.isFile) AmxxFiles.hash(target) else "absent"
++            if (before != values.getProperty("$index.before")) throw IOException("$path önizlemeden sonra değişti. Paketi yeniden seç.")
++            AmxxFiles.Item(scope, path, file)
++        }
++        AmxxFiles.install(items, directory, game(context), File(transactions(context), "${System.currentTimeMillis()}-$previewId"))
++        staging.deleteRecursively()
++        return ImportResult("${items.size} dosya kuruldu. Değişiklikler yeni oyun başlatıldığında uygulanacak.")
++    }
++
++    @Synchronized fun discardPreview(context: Context, previewId: String) { previewDirectory(context, previewId).deleteRecursively() }
++
++    @Synchronized
++    fun setEnabled(context: Context, fileName: String, enabled: Boolean) {
++        val directory = prepare(context)
++        if (enabled) AmxxFiles.inspectPlugin(AmxxFiles.inside(File(directory, "plugins"), fileName))
++        AmxxFiles.setEnabled(directory, fileName, enabled)
++    }
++
++    @Synchronized
++    fun removePlugin(context: Context, fileName: String) {
++        val directory = prepare(context)
++        if (fileName in bundledNames(context)) throw IOException("Birlikte gelen eklentiyi kapatabilirsin; kaldırma işlemi içe aktarılan eklentiler içindir.")
++        AmxxFiles.inside(File(directory, "plugins"), fileName)
++        val temp = File(context.cacheDir, "amxx-remove-${UUID.randomUUID()}"); AmxxFiles.mkdir(temp)
++        try {
++            val items = mutableListOf<AmxxFiles.Item>()
++            AmxxFiles.pluginLists(directory).filter { it.isFile }.forEachIndexed { index, config ->
++                val original = String(AmxxFiles.read(config, AmxxFiles.MAX_CONFIG_BYTES), Charsets.UTF_8)
++                val updated = original.lineSequence().filter { AmxxFiles.pluginLine(it)?.fileName != fileName }.joinToString("\n")
++                if (updated != original) {
++                    val staged = File(temp, index.toString()); AmxxFiles.write(staged, updated.toByteArray())
++                    items.add(AmxxFiles.Item("amxx", config.relativeTo(directory).invariantSeparatorsPath, staged))
++                }
++            }
++            items.add(AmxxFiles.Item("amxx", "plugins/$fileName", null))
++            AmxxFiles.install(items, directory, game(context), File(transactions(context), "${System.currentTimeMillis()}-remove"))
++        } finally { temp.deleteRecursively() }
++    }
++
++    @Synchronized
++    fun configFiles(context: Context): List<String> {
++        val directory = prepare(context)
++        return File(directory, "configs").walkTopDown().filter { it.isFile && it.extension.lowercase(Locale.ROOT) in setOf("ini", "cfg", "txt", "json") && it.length() <= AmxxFiles.MAX_CONFIG_BYTES }
++            .map { it.relativeTo(directory).invariantSeparatorsPath }.sorted().toList()
++    }
++
++    private fun config(context: Context, relative: String): File {
++        if (!relative.startsWith("configs/")) throw IOException("Yalnızca AMXX ayar dosyaları düzenlenebilir.")
++        return AmxxFiles.inside(prepare(context), relative)
++    }
++
++    @Synchronized fun readConfig(context: Context, relativePath: String): String = String(AmxxFiles.read(config(context, relativePath), AmxxFiles.MAX_CONFIG_BYTES), Charsets.UTF_8)
++
++    @Synchronized
++    fun writeConfig(context: Context, relativePath: String, text: String) {
++        val target = config(context, relativePath)
++        val bytes = text.toByteArray()
++        if (bytes.size > AmxxFiles.MAX_CONFIG_BYTES) throw IOException("Ayar dosyası çok büyük.")
++        if (target.isFile) AmxxFiles.copyFile(target, File(transactions(context), "config-edits/${System.currentTimeMillis()}/$relativePath"))
++        AmxxFiles.write(target, bytes)
++    }
++
++    @Synchronized
++    fun exportBackup(context: Context, uri: Uri) {
++        val directory = prepare(context)
++        val output = context.contentResolver.openOutputStream(uri, "wt") ?: throw IOException("Yedek dosyası oluşturulamadı.")
++        ZipOutputStream(output.buffered()).use { zip ->
++            directory.walkTopDown().onEnter { it == directory || !it.name.startsWith(".") && it.name != "logs" && it.name != "modules" }
++                .filter { it.isFile && !it.name.startsWith(".") && it.name != "distribution.json" }.forEach { file ->
++                    zip.putNextEntry(ZipEntry("addons/amxmodx/" + file.relativeTo(directory).invariantSeparatorsPath))
++                    file.inputStream().use { AmxxFiles.copy(it, zip, AmxxFiles.MAX_PACKAGE_BYTES) }; zip.closeEntry()
++                }
++        }
++    }
++}
+diff --git a/android/app/src/main/java/su/xash/engine/model/BundledCS16.kt b/android/app/src/main/java/su/xash/engine/model/BundledCS16.kt
+new file mode 100644
+index 0000000..6174f3c
+--- /dev/null
++++ b/android/app/src/main/java/su/xash/engine/model/BundledCS16.kt
+@@ -0,0 +1,159 @@
++package su.xash.engine.model
++
++import android.content.Context
++import android.util.AtomicFile
++import android.util.Log
++import android.widget.Toast
++import kotlinx.coroutines.CancellationException
++import kotlinx.coroutines.CoroutineScope
++import kotlinx.coroutines.Dispatchers
++import kotlinx.coroutines.SupervisorJob
++import kotlinx.coroutines.launch
++import kotlinx.coroutines.withContext
++import java.io.File
++import java.io.FileOutputStream
++import java.io.IOException
++import java.util.concurrent.atomic.AtomicBoolean
++
++internal object BundledCS16 {
++	const val EXTRAS_ENV = "XASH3D_BUNDLED_GAME_EXTRAS"
++	private const val METAMOD_CONFIG_ENV = "TRUENG_METAMOD_CONFIG"
++	private const val METAMOD_PLUGINS_ENV = "TRUENG_METAMOD_PLUGINS"
++	private const val AMXX_ROOT_ENV = "TRUENG_AMXX_ROOT"
++	private const val AMXX_MODULE_DIR_ENV = "TRUENG_AMXX_MODULE_DIR"
++	private const val EXTRAS_ASSET = "trueng/cs16-extras.pk3"
++	private const val CLIENT_PREFIX = "libtrueng_csclient"
++	private const val TAG = "BundledCS16"
++	private val launchInProgress = AtomicBoolean(false)
++
++	data class LaunchConfiguration(val nativeLibraryDir: String, val environment: Array<String>)
++
++	private data class NativeLibraries(val directory: File, val suffix: String) {
++		fun file(prefix: String) = File(directory, prefix + suffix)
++	}
++
++	private class PreparationException(message: String) : IOException(message)
++
++	fun isAvailable(ctx: Context): Boolean = findLibraries(ctx) != null
++
++	private fun findLibraries(ctx: Context): NativeLibraries? {
++		// Android selects this directory for the ABI of this application process.
++		val directory = File(ctx.applicationInfo.nativeLibraryDir)
++		val client = directory.list()?.singleOrNull {
++			it.startsWith("${CLIENT_PREFIX}_android_") && it.endsWith(".so")
++		} ?: return null
++		val suffix = client.removePrefix(CLIENT_PREFIX)
++		val libraries = NativeLibraries(directory, suffix)
++		val complete = arrayOf(CLIENT_PREFIX, "libtrueng_csmenu", "libcs", "libyapb").all {
++			val library = libraries.file(it)
++			library.isFile && library.length() > 0
++		}
++		return libraries.takeIf { complete }
++	}
++
++	fun launch(ctx: Context, enableYaPBBots: Boolean, launchPrepared: (LaunchConfiguration) -> Unit) {
++		// Prevent a second tap from copying or launching the same game concurrently.
++		if (!launchInProgress.compareAndSet(false, true)) return
++		val application = ctx.applicationContext
++		CoroutineScope(Dispatchers.Main + SupervisorJob()).launch {
++			try {
++				val configuration = withContext(Dispatchers.IO) { prepareLaunch(application, enableYaPBBots) }
++				launchPrepared(configuration)
++			} catch (e: CancellationException) {
++				throw e
++			} catch (e: Exception) {
++				Log.e(TAG, "Unable to launch bundled Counter-Strike", e)
++				Toast.makeText(
++					application,
++					if (e is PreparationException) e.message else
++						"Could not prepare Counter-Strike. Check free storage and reinstall this APK if the problem continues.",
++					Toast.LENGTH_LONG
++				).show()
++			} finally {
++				launchInProgress.set(false)
++			}
++		}
++	}
++
++	private fun prepareLaunch(ctx: Context, enableYaPBBots: Boolean): LaunchConfiguration {
++		val libraries = findLibraries(ctx) ?: throw PreparationException(
++			"The Counter-Strike libraries are incomplete. Reinstall the complete Trueng APK."
++		)
++		val metamod = libraries.file("libmetamod")
++		if (!metamod.isFile || metamod.length() == 0L) {
++			throw PreparationException(
++				"Metamod is missing from this APK. Reinstall the complete Trueng APK."
++			)
++		}
++
++		val extras = copyExtras(ctx)
++		val amxx = libraries.file("libamxmodx")
++		if (!amxx.isFile || amxx.length() == 0L) {
++			throw PreparationException("AMX Mod X is missing from this APK. Reinstall the complete Trueng APK.")
++		}
++		val amxxRoot = AmxxRepository.prepare(ctx)
++		val directory = File(ctx.filesDir, "trueng/metamod")
++		ensureDirectory(directory)
++		val config = File(directory, "config.ini")
++		val plugins = File(directory, "plugins.ini")
++		val gameDll = libraries.file("libcs")
++		val botDll = libraries.file("libyapb")
++
++		// These files are private to this APK; the user's cstrike/addons stays intact.
++		writeTextAtomically(config, "; Generated by Trueng for this installation.\ngamedll ${gameDll.absolutePath}\n")
++		val pluginText = buildString {
++			append("; Managed by Trueng: AMXX core and optional YaPB.\n")
++			append("linux ${amxx.absolutePath}\n")
++			if (enableYaPBBots) append("linux ${botDll.absolutePath}\n")
++		}
++		writeTextAtomically(plugins, pluginText)
++		Log.i(TAG, "Prepared Metamod: game=${gameDll.name}, YaPB=$enableYaPBBots")
++
++		return LaunchConfiguration(
++			libraries.directory.absolutePath,
++			arrayOf(
++				EXTRAS_ENV, extras.absolutePath,
++				METAMOD_CONFIG_ENV, config.absolutePath,
++				METAMOD_PLUGINS_ENV, plugins.absolutePath,
++				AMXX_ROOT_ENV, amxxRoot.absolutePath,
++				AMXX_MODULE_DIR_ENV, libraries.directory.absolutePath
++			)
++		)
++	}
++
++	private fun ensureDirectory(directory: File) {
++		if (!directory.isDirectory && !directory.mkdirs()) {
++			throw IOException("Cannot create the Counter-Strike data directory")
++		}
++	}
++
++	private fun writeTextAtomically(file: File, text: String) {
++		writeAtomically(file) { output -> output.write(text.toByteArray(Charsets.UTF_8)) }
++	}
++
++	private fun writeAtomically(file: File, write: (FileOutputStream) -> Unit) {
++		val atomic = AtomicFile(file)
++		val output = atomic.startWrite()
++		try {
++			write(output)
++			atomic.finishWrite(output)
++		} catch (e: Throwable) {
++			atomic.failWrite(output)
++			throw e
++		}
++	}
++
++	private fun copyExtras(ctx: Context): File {
++		val directory = File(ctx.filesDir, "trueng")
++		ensureDirectory(directory)
++		val archive = File(directory, "cs16-extras.pk3")
++		writeAtomically(archive) { output ->
++			// Copy each launch so an APK update cannot reuse an older extras archive.
++			ctx.assets.open(EXTRAS_ASSET).use { input -> input.copyTo(output) }
++		}
++		if (!archive.isFile || archive.length() == 0L) {
++			throw IOException("The bundled Counter-Strike archive is empty")
++		}
++		return archive
++	}
++}
+diff --git a/android/app/src/main/java/su/xash/engine/model/Game.kt b/android/app/src/main/java/su/xash/engine/model/Game.kt
+index 79039cb..9274868 100644
+--- a/android/app/src/main/java/su/xash/engine/model/Game.kt
++++ b/android/app/src/main/java/su/xash/engine/model/Game.kt
+@@ -83,6 +83,8 @@ class Game(val ctx: Context, val basedir: File, val gameInfoFile: File, previous
+ 
+ 	fun startEngine(ctx: Context) {
+ 		val packageNames = getPackageNamesForGameDir(basedir.name)
++		val bundledCS16 = basedir.name.equals("cstrike", ignoreCase = true) && BundledCS16.isAvailable(ctx)
++		val enableYaPBBots = pref.getBoolean("enable_yapb_bots", true)
+ 		var externalGame = false
+ 		var commandLineArgs = ""
+ 
+@@ -93,15 +95,35 @@ class Game(val ctx: Context, val basedir: File, val gameInfoFile: File, previous
+ 			if (packageNames.contains("su.xash.engine")) {
+ 				commandLineArgs += "-dll @hl "
+ 			} else if (packageNames.contains("su.xash.cs16client")) {
+-				if (pref.getBoolean("enable_yapb_bots", true)) {
++				if (bundledCS16) {
++					commandLineArgs += "-dll @metamod -clientlib @trueng_csclient -menulib @trueng_csmenu -log trueng-amxx.log "
++				} else if (enableYaPBBots) {
+ 					commandLineArgs += "-dll @yapb "
+ 				}
+-				externalGame = true
++				externalGame = !bundledCS16
+ 			}
+ 		}
+ 
+ 		commandLineArgs += pref.getString("arguments", "-console -log") ?: ""
+ 
++		if (bundledCS16) {
++			val tokens = commandLineArgs.split(Regex("\\s+"))
++			if ("-console" !in tokens) commandLineArgs += " -console"
++			// SV_Init loads the GameDLL before startup '+' commands are executed.
++			commandLineArgs += " +meta version +meta list +amxx version"
++			val args = commandLineArgs
++			BundledCS16.launch(ctx, enableYaPBBots) { configuration ->
++				launchEngine(
++					ctx,
++					args,
++					packageName = ctx.packageName,
++					gameLibDir = configuration.nativeLibraryDir,
++					environment = configuration.environment
++				)
++			}
++			return
++		}
++
+ 		if (externalGame && packageNames != null) {
+ 			var packageName: String? = null
+ 			var gameLibDir: String? = null
+@@ -189,7 +211,8 @@ class Game(val ctx: Context, val basedir: File, val gameInfoFile: File, previous
+ 		ctx: Context,
+ 		commandLineArgs: String,
+ 		packageName: String? = null,
+-		gameLibDir: String? = null
++		gameLibDir: String? = null,
++		environment: Array<String>? = null
+ 	) {
+ 		ctx.startActivity(Intent(ctx, XashActivity::class.java).apply {
+ 			flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK
+@@ -201,6 +224,7 @@ class Game(val ctx: Context, val basedir: File, val gameInfoFile: File, previous
+ 
+ 			if (gameLibDir != null) putExtra("gamelibdir", gameLibDir)
+ 			if (packageName != null) putExtra("package", packageName)
++			if (environment != null) putExtra("env", environment)
+ 		})
+ 	}
+ 
+diff --git a/android/app/src/main/java/su/xash/engine/ui/amxx/AmxxAdapter.kt b/android/app/src/main/java/su/xash/engine/ui/amxx/AmxxAdapter.kt
+new file mode 100644
+index 0000000..c072706
+--- /dev/null
++++ b/android/app/src/main/java/su/xash/engine/ui/amxx/AmxxAdapter.kt
+@@ -0,0 +1,91 @@
++package su.xash.engine.ui.amxx
++
++import android.text.format.Formatter
++import android.view.LayoutInflater
++import android.view.ViewGroup
++import androidx.core.view.isVisible
++import androidx.recyclerview.widget.DiffUtil
++import androidx.recyclerview.widget.ListAdapter
++import androidx.recyclerview.widget.RecyclerView
++import su.xash.engine.R
++import su.xash.engine.databinding.RowAmxxEntryBinding
++import su.xash.engine.model.AmxxRepository
++
++internal sealed class AmxxRow(val key: String) {
++    data class Plugin(val entry: AmxxRepository.PluginEntry) : AmxxRow("plugin:${entry.fileName}")
++    data class Config(val path: String) : AmxxRow("config:$path")
++    data class Module(val entry: AmxxRepository.ModuleEntry) : AmxxRow("module:${entry.name}")
++}
++
++internal class AmxxAdapter(
++    private val onEnabled: (AmxxRepository.PluginEntry, Boolean) -> Unit,
++    private val onRemove: (AmxxRepository.PluginEntry) -> Unit,
++    private val onEdit: (String) -> Unit,
++) : ListAdapter<AmxxRow, AmxxAdapter.Holder>(object : DiffUtil.ItemCallback<AmxxRow>() {
++    override fun areItemsTheSame(oldItem: AmxxRow, newItem: AmxxRow) = oldItem.key == newItem.key
++    override fun areContentsTheSame(oldItem: AmxxRow, newItem: AmxxRow) = oldItem == newItem
++}) {
++    class Holder(val binding: RowAmxxEntryBinding) : RecyclerView.ViewHolder(binding.root)
++
++    override fun onCreateViewHolder(parent: ViewGroup, viewType: Int) = Holder(
++        RowAmxxEntryBinding.inflate(LayoutInflater.from(parent.context), parent, false)
++    )
++
++    override fun onBindViewHolder(holder: Holder, position: Int) {
++        val binding = holder.binding
++        val context = binding.root.context
++        binding.loadSwitch.setOnCheckedChangeListener(null)
++        binding.actionButton.setOnClickListener(null)
++        binding.actionButton.contentDescription = null
++        binding.actionButton.isEnabled = true
++        binding.controls.isVisible = true
++        binding.loadSwitch.isVisible = false
++
++        when (val row = getItem(position)) {
++            is AmxxRow.Plugin -> {
++                val entry = row.entry
++                binding.title.text = entry.fileName
++                binding.subtitle.text = context.getString(
++                    if (entry.bundled) R.string.amxx_bundled else R.string.amxx_imported,
++                    Formatter.formatShortFileSize(context, entry.sizeBytes),
++                )
++                binding.detail.text = entry.detail
++                binding.loadSwitch.isVisible = true
++                binding.loadSwitch.isChecked = entry.enabled
++                binding.loadSwitch.contentDescription = context.getString(
++                    R.string.amxx_load_accessibility, entry.fileName
++                )
++                binding.loadSwitch.setOnCheckedChangeListener { _, enabled ->
++                    if (enabled != entry.enabled) {
++                        // The repository result is authoritative, including failed writes.
++                        binding.loadSwitch.isChecked = entry.enabled
++                        onEnabled(entry, enabled)
++                    }
++                }
++                binding.actionButton.setText(R.string.amxx_remove)
++                binding.actionButton.isEnabled = !entry.bundled
++                binding.actionButton.contentDescription = context.getString(
++                    R.string.amxx_remove_accessibility, entry.fileName
++                )
++                binding.actionButton.setOnClickListener { onRemove(entry) }
++            }
++            is AmxxRow.Config -> {
++                binding.title.text = row.path
++                binding.subtitle.setText(R.string.amxx_config_row)
++                binding.detail.text = ""
++                binding.actionButton.setText(R.string.amxx_edit)
++                binding.actionButton.setOnClickListener { onEdit(row.path) }
++            }
++            is AmxxRow.Module -> {
++                binding.title.text = row.entry.name
++                binding.subtitle.setText(
++                    if (row.entry.available) R.string.amxx_module_available
++                    else R.string.amxx_module_unavailable
++                )
++                binding.detail.text = row.entry.detail
++                binding.controls.isVisible = false
++            }
++        }
++        binding.detail.isVisible = binding.detail.text.isNotBlank()
++    }
++}
+diff --git a/android/app/src/main/java/su/xash/engine/ui/amxx/AmxxFragment.kt b/android/app/src/main/java/su/xash/engine/ui/amxx/AmxxFragment.kt
+new file mode 100644
+index 0000000..1b5d64c
+--- /dev/null
++++ b/android/app/src/main/java/su/xash/engine/ui/amxx/AmxxFragment.kt
+@@ -0,0 +1,256 @@
++package su.xash.engine.ui.amxx
++
++import android.os.Bundle
++import android.view.LayoutInflater
++import android.view.Menu
++import android.view.MenuInflater
++import android.view.MenuItem
++import android.view.View
++import android.view.ViewGroup
++import androidx.activity.OnBackPressedCallback
++import androidx.activity.result.contract.ActivityResultContracts
++import androidx.appcompat.app.AlertDialog
++import androidx.core.view.MenuProvider
++import androidx.core.view.isVisible
++import androidx.core.widget.doAfterTextChanged
++import androidx.fragment.app.Fragment
++import androidx.fragment.app.viewModels
++import androidx.lifecycle.Lifecycle
++import com.google.android.material.dialog.MaterialAlertDialogBuilder
++import com.google.android.material.snackbar.Snackbar
++import com.google.android.material.tabs.TabLayout
++import su.xash.engine.R
++import su.xash.engine.databinding.FragmentAmxxBinding
++import su.xash.engine.model.AmxxRepository
++import java.text.SimpleDateFormat
++import java.util.Date
++import java.util.Locale
++
++class AmxxFragment : Fragment(), MenuProvider {
++    private var _binding: FragmentAmxxBinding? = null
++    private val binding get() = _binding!!
++    private val model: AmxxViewModel by viewModels()
++    private var activeDialog: AlertDialog? = null
++    private var renderedEditorPath: String? = null
++    private lateinit var adapter: AmxxAdapter
++    private lateinit var backCallback: OnBackPressedCallback
++
++    // These launchers are registered in a stable order so the pending picker result
++    // returns to the new Fragment after an Activity recreation.
++    private val openDocument = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
++        if (uri != null) model.previewImport(uri)
++    }
++    private val openSma = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
++        if (uri != null) model.compileSma(uri)
++    }
++    private val createBackup = registerForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { uri ->
++        if (uri != null) model.exportBackup(uri)
++    }
++
++    override fun onCreateView(inflater: LayoutInflater, container: ViewGroup?, savedInstanceState: Bundle?): View {
++        _binding = FragmentAmxxBinding.inflate(inflater, container, false)
++        return binding.root
++    }
++
++    override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
++        super.onViewCreated(view, savedInstanceState)
++        requireActivity().addMenuProvider(this, viewLifecycleOwner, Lifecycle.State.RESUMED)
++        adapter = AmxxAdapter(
++            onEnabled = { entry, enabled -> model.setEnabled(entry.fileName, enabled) },
++            onRemove = ::confirmRemove,
++            onEdit = model::openConfig,
++        )
++        binding.entries.adapter = adapter
++        listOf(R.string.amxx_plugins_tab, R.string.amxx_configs_tab, R.string.amxx_modules_tab).forEach {
++            binding.tabs.addTab(binding.tabs.newTab().setText(it))
++        }
++        binding.tabs.addOnTabSelectedListener(object : TabLayout.OnTabSelectedListener {
++            override fun onTabSelected(tab: TabLayout.Tab) { model.selectTab(tab.position) }
++            override fun onTabUnselected(tab: TabLayout.Tab) = Unit
++            override fun onTabReselected(tab: TabLayout.Tab) = Unit
++        })
++        binding.importButton.setOnClickListener {
++            // .amxx has no registered MIME type on many Android file providers.
++            openDocument.launch(arrayOf("*/*"))
++        }
++        binding.backupButton.setOnClickListener {
++            val stamp = SimpleDateFormat("yyyyMMdd-HHmm", Locale.ROOT).format(Date())
++            createBackup.launch("trueng-amxx-$stamp.zip")
++        }
++        binding.installButton.setOnClickListener { model.installPreview() }
++        binding.cancelImportButton.setOnClickListener { model.discardPreview() }
++        binding.saveEditorButton.setOnClickListener { model.saveEditor() }
++        binding.cancelEditorButton.setOnClickListener { leaveEditor() }
++        binding.editorText.doAfterTextChanged { model.updateEditor(it?.toString().orEmpty()) }
++
++        backCallback = object : OnBackPressedCallback(false) {
++            override fun handleOnBackPressed() { handleBack() }
++        }
++        requireActivity().onBackPressedDispatcher.addCallback(viewLifecycleOwner, backCallback)
++        model.state.observe(viewLifecycleOwner, ::render)
++    }
++
++    private fun render(state: AmxxViewModel.State) {
++        val preview = state.preview
++        val editor = state.editor
++        val main = preview == null && editor == null
++        binding.mainPanel.isVisible = main
++        binding.previewPanel.isVisible = preview != null
++        binding.editorPanel.isVisible = editor != null
++        binding.progress.isVisible = state.busy
++        binding.progressText.isVisible = state.busy
++        binding.progressText.text = state.progress
++        binding.busyCover.isVisible = state.busy
++        binding.importButton.isEnabled = !state.busy
++        binding.backupButton.isEnabled = !state.busy
++        binding.installButton.isEnabled = !state.busy
++        binding.cancelImportButton.isEnabled = !state.busy
++        binding.saveEditorButton.isEnabled = !state.busy
++        binding.cancelEditorButton.isEnabled = !state.busy
++        binding.editorText.isEnabled = !state.busy
++        backCallback.isEnabled = state.busy || !main
++
++        binding.summary.text = state.snapshot?.summary.orEmpty()
++        binding.gameNote.isVisible = !binding.summary.text.contains(getString(R.string.amxx_game_note))
++        if (binding.tabs.selectedTabPosition != state.tab) binding.tabs.getTabAt(state.tab)?.select()
++        val rows: List<AmxxRow>
++        val hint: Int
++        val empty: Int
++        when (state.tab) {
++            1 -> {
++                rows = state.configs.map { AmxxRow.Config(it) }
++                hint = R.string.amxx_configs_hint
++                empty = R.string.amxx_empty_configs
++            }
++            2 -> {
++                rows = state.snapshot?.modules.orEmpty().map { AmxxRow.Module(it) }
++                hint = R.string.amxx_modules_hint
++                empty = R.string.amxx_empty_modules
++            }
++            else -> {
++                rows = state.snapshot?.plugins.orEmpty().map { AmxxRow.Plugin(it) }
++                hint = R.string.amxx_plugins_hint
++                empty = R.string.amxx_empty_plugins
++            }
++        }
++        adapter.submitList(rows)
++        binding.sectionHint.setText(hint)
++        binding.emptyText.setText(empty)
++        binding.emptyText.isVisible = rows.isEmpty() && !state.busy
++
++        if (preview != null) {
++            binding.previewSource.text = preview.title
++            binding.previewDetails.text = previewDescription(preview)
++        }
++        if (editor != null) {
++            binding.editorPath.text = editor.path
++            if (binding.editorText.text.toString() != editor.text) {
++                val newFile = renderedEditorPath != editor.path
++                val cursor = if (newFile) 0 else binding.editorText.selectionStart.coerceAtLeast(0)
++                binding.editorText.setText(editor.text)
++                binding.editorText.setSelection(cursor.coerceAtMost(editor.text.length))
++            }
++            renderedEditorPath = editor.path
++        } else {
++            renderedEditorPath = null
++        }
++        requireActivity().invalidateOptionsMenu()
++
++        state.notice?.let { notice ->
++            model.consumeNotice()
++            if (notice.error || notice.dialog) {
++                activeDialog?.dismiss()
++                activeDialog = MaterialAlertDialogBuilder(requireContext())
++                    .setTitle(if (notice.error) R.string.amxx_error_title else R.string.amxx_compile_result)
++                    .setMessage(notice.text)
++                    .setPositiveButton(android.R.string.ok, null)
++                    .show()
++            } else Snackbar.make(binding.root, notice.text, Snackbar.LENGTH_LONG).show()
++        }
++    }
++
++    private fun previewDescription(preview: AmxxRepository.ImportPreview): String = buildString {
++        append(getString(R.string.amxx_preview_counts, preview.fileCount, preview.replacedCount))
++        append("\n\n")
++        if (preview.pluginNames.isEmpty()) append(getString(R.string.amxx_preview_no_plugins))
++        else {
++            append(getString(R.string.amxx_preview_plugins)).append('\n')
++            preview.pluginNames.forEach { append("• ").append(it).append('\n') }
++        }
++        if (preview.warnings.isNotEmpty()) {
++            append("\n\n").append(getString(R.string.amxx_preview_notes)).append('\n')
++            preview.warnings.forEach { append("• ").append(it).append('\n') }
++        }
++        append("\n\n").append(getString(R.string.amxx_preview_explanation))
++    }
++
++    private fun confirmRemove(entry: AmxxRepository.PluginEntry) {
++        if (entry.bundled || model.state.value?.busy == true) return
++        activeDialog?.dismiss()
++        activeDialog = MaterialAlertDialogBuilder(requireContext())
++            .setTitle(R.string.amxx_remove_title)
++            .setMessage(getString(R.string.amxx_remove_message, entry.fileName))
++            .setPositiveButton(R.string.amxx_remove) { _, _ -> model.removePlugin(entry.fileName) }
++            .setNegativeButton(R.string.amxx_cancel, null)
++            .show()
++    }
++
++    private fun leaveEditor() {
++        val editor = model.state.value?.editor ?: return
++        if (!editor.changed) {
++            model.closeEditor()
++            return
++        }
++        activeDialog?.dismiss()
++        activeDialog = MaterialAlertDialogBuilder(requireContext())
++            .setTitle(R.string.amxx_discard_title)
++            .setMessage(R.string.amxx_discard_message)
++            .setPositiveButton(R.string.amxx_cancel) { _, _ -> model.closeEditor() }
++            .setNegativeButton(R.string.amxx_keep_editing, null)
++            .show()
++    }
++
++    /** Used by both system Back and the toolbar Up action. */
++    fun handleBack(): Boolean {
++        if (_binding == null) return false
++        val state = model.state.value ?: return false
++        return when {
++            state.busy -> {
++                Snackbar.make(binding.root, R.string.amxx_wait, Snackbar.LENGTH_SHORT).show()
++                true
++            }
++            state.preview != null -> { model.discardPreview(); true }
++            state.editor != null -> { leaveEditor(); true }
++            else -> false
++        }
++    }
++
++    override fun onCreateMenu(menu: Menu, menuInflater: MenuInflater) {
++        menuInflater.inflate(R.menu.menu_amxx, menu)
++    }
++
++    override fun onPrepareMenu(menu: Menu) {
++        val state = model.state.value
++        menu.findItem(R.id.action_amxx_refresh)?.apply {
++            isVisible = state?.preview == null && state?.editor == null
++            isEnabled = state?.busy != true
++        }
++    }
++
++    override fun onMenuItemSelected(menuItem: MenuItem): Boolean {
++        return when (menuItem.itemId) {
++            R.id.action_amxx_refresh -> { model.refresh(); true }
++            R.id.action_amxx_compile -> { openSma.launch(arrayOf("*/*")); true }
++            else -> false
++        }
++    }
++
++    override fun onDestroyView() {
++        activeDialog?.dismiss()
++        activeDialog = null
++        binding.entries.adapter = null
++        _binding = null
++        renderedEditorPath = null
++        super.onDestroyView()
++    }
++}
+diff --git a/android/app/src/main/java/su/xash/engine/ui/amxx/AmxxViewModel.kt b/android/app/src/main/java/su/xash/engine/ui/amxx/AmxxViewModel.kt
+new file mode 100644
+index 0000000..7c9713c
+--- /dev/null
++++ b/android/app/src/main/java/su/xash/engine/ui/amxx/AmxxViewModel.kt
+@@ -0,0 +1,208 @@
++package su.xash.engine.ui.amxx
++
++import android.app.Application
++import android.content.Intent
++import android.net.Uri
++import androidx.lifecycle.AndroidViewModel
++import androidx.lifecycle.LiveData
++import androidx.lifecycle.MutableLiveData
++import androidx.lifecycle.viewModelScope
++import kotlinx.coroutines.CancellationException
++import kotlinx.coroutines.Dispatchers
++import kotlinx.coroutines.launch
++import kotlinx.coroutines.withContext
++import su.xash.engine.R
++import su.xash.engine.model.AmxxRepository
++import su.xash.engine.model.AmxxCompiler
++
++class AmxxViewModel(application: Application) : AndroidViewModel(application) {
++    data class Editor(val path: String, val original: String, val text: String) {
++        val changed: Boolean get() = original != text
++    }
++
++    data class Notice(val text: String, val error: Boolean = false, val dialog: Boolean = false)
++
++    internal data class State(
++        val snapshot: AmxxRepository.Snapshot? = null,
++        val configs: List<String> = emptyList(),
++        val tab: Int = 0,
++        val busy: Boolean = false,
++        val progress: String = "",
++        val preview: AmxxRepository.ImportPreview? = null,
++        val editor: Editor? = null,
++        val notice: Notice? = null,
++    )
++
++    private val app = getApplication<Application>()
++    private val mutableState = MutableLiveData(State())
++    private var pendingDocument: (() -> Unit)? = null
++    internal val state: LiveData<State> get() = mutableState
++
++    init {
++        refresh()
++    }
++
++    fun refresh() = perform(R.string.amxx_loading) { before -> reload(before) }
++
++    fun selectTab(tab: Int) {
++        val before = mutableState.value ?: return
++        if (!before.busy && before.tab != tab)
++            mutableState.value = before.copy(tab = tab)
++    }
++
++    fun previewImport(uri: Uri) {
++        if (mutableState.value?.busy == true) {
++            // A restored picker may deliver its result while a recreated
++            // ViewModel is still performing the initial repository load.
++            pendingDocument = { previewImport(uri) }
++            return
++        }
++        perform(R.string.amxx_inspecting) { before ->
++            withDocumentPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) {
++                before.copy(preview = AmxxRepository.previewImport(app, uri), notice = null)
++            }
++        }
++    }
++
++    fun compileSma(uri: Uri) {
++        if (mutableState.value?.busy == true) {
++            pendingDocument = { compileSma(uri) }
++            return
++        }
++        perform(R.string.amxx_compiling) { before ->
++            withDocumentPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) {
++                val report = AmxxCompiler.compile(app, uri)
++                reload(before.copy(tab = 0)).copy(notice = Notice(report, dialog = true))
++            }
++        }
++    }
++
++    fun installPreview() {
++        val preview = mutableState.value?.preview ?: return
++        perform(R.string.amxx_installing) { before ->
++            val result = AmxxRepository.install(app, preview.id)
++            reloadAfterChange(before.copy(preview = null, tab = 0), result.message)
++        }
++    }
++
++    fun discardPreview() {
++        val preview = mutableState.value?.preview ?: return
++        perform(R.string.amxx_discarding) { before ->
++            AmxxRepository.discardPreview(app, preview.id)
++            before.copy(preview = null)
++        }
++    }
++
++    fun setEnabled(fileName: String, enabled: Boolean) = perform(R.string.amxx_saving) { before ->
++        AmxxRepository.setEnabled(app, fileName, enabled)
++        reloadAfterChange(before, app.getString(R.string.amxx_plugin_updated, fileName))
++    }
++
++    fun removePlugin(fileName: String) = perform(R.string.amxx_removing) { before ->
++        AmxxRepository.removePlugin(app, fileName)
++        reloadAfterChange(before, app.getString(R.string.amxx_plugin_removed, fileName))
++    }
++
++    fun openConfig(path: String) = perform(R.string.amxx_loading_config) { before ->
++        val text = AmxxRepository.readConfig(app, path)
++        before.copy(editor = Editor(path, text, text))
++    }
++
++    fun updateEditor(text: String) {
++        val before = mutableState.value ?: return
++        val editor = before.editor ?: return
++        if (!before.busy && editor.text != text)
++            mutableState.value = before.copy(editor = editor.copy(text = text))
++    }
++
++    fun closeEditor() {
++        val before = mutableState.value ?: return
++        if (!before.busy)
++            mutableState.value = before.copy(editor = null)
++    }
++
++    fun saveEditor() {
++        val editor = mutableState.value?.editor ?: return
++        perform(R.string.amxx_saving) { before ->
++            AmxxRepository.writeConfig(app, editor.path, editor.text)
++            reloadAfterChange(before.copy(editor = null), app.getString(R.string.amxx_config_saved))
++        }
++    }
++
++    fun exportBackup(uri: Uri) {
++        if (mutableState.value?.busy == true) {
++            pendingDocument = { exportBackup(uri) }
++            return
++        }
++        perform(R.string.amxx_exporting) { before ->
++            withDocumentPermission(uri, Intent.FLAG_GRANT_WRITE_URI_PERMISSION) {
++                AmxxRepository.exportBackup(app, uri)
++            }
++            before.copy(notice = Notice(app.getString(R.string.amxx_backup_saved)))
++        }
++    }
++
++    fun consumeNotice() {
++        val before = mutableState.value ?: return
++        if (before.notice != null)
++            mutableState.value = before.copy(notice = null)
++    }
++
++    private fun reload(before: State): State = before.copy(
++        snapshot = AmxxRepository.snapshot(app),
++        configs = AmxxRepository.configFiles(app),
++    )
++
++    private fun reloadAfterChange(before: State, message: String): State = try {
++        reload(before).copy(notice = Notice(message))
++    } catch (error: Exception) {
++        before.copy(notice = Notice(app.getString(
++            R.string.amxx_changed_refresh_failed, message, error.message.orEmpty()
++        ), true))
++    }
++
++    private fun perform(progress: Int, work: (State) -> State) {
++        val before = mutableState.value ?: State()
++        if (before.busy)
++            return
++        mutableState.value = before.copy(busy = true, progress = app.getString(progress), notice = null)
++        viewModelScope.launch {
++            try {
++                val after = withContext(Dispatchers.IO) { work(before) }
++                mutableState.value = after.copy(busy = false, progress = "")
++            } catch (cancelled: CancellationException) {
++                throw cancelled
++            } catch (error: Exception) {
++                mutableState.value = before.copy(
++                    busy = false,
++                    progress = "",
++                    notice = Notice(error.message ?: app.getString(R.string.amxx_operation_failed), true),
++                )
++            }
++            val document = pendingDocument
++            pendingDocument = null
++            document?.invoke()
++        }
++    }
++
++    private fun <T> withDocumentPermission(uri: Uri, flags: Int, work: () -> T): T {
++        var persisted = false
++        try {
++            try {
++                app.contentResolver.takePersistableUriPermission(uri, flags)
++                persisted = true
++            } catch (_: SecurityException) {
++                // Some document providers offer only the temporary picker grant.
++            }
++            return work()
++        } finally {
++            if (persisted) {
++                try {
++                    app.contentResolver.releasePersistableUriPermission(uri, flags)
++                } catch (_: SecurityException) {
++                    // The provider may have revoked the grant after the operation.
++                }
++            }
++        }
++    }
++}
+diff --git a/android/app/src/main/java/su/xash/engine/ui/library/LibraryFragment.kt b/android/app/src/main/java/su/xash/engine/ui/library/LibraryFragment.kt
+index 3d6339b..05236ea 100644
+--- a/android/app/src/main/java/su/xash/engine/ui/library/LibraryFragment.kt
++++ b/android/app/src/main/java/su/xash/engine/ui/library/LibraryFragment.kt
+@@ -153,8 +153,13 @@ class LibraryFragment : Fragment(), MenuProvider {
+ 
+ 	override fun onMenuItemSelected(menuItem: MenuItem): Boolean {
+ 		when (menuItem.itemId) {
++			R.id.action_amxx -> {
++				findNavController().navigate(R.id.action_libraryFragment_to_amxxFragment)
++				return true
++			}
+ 			R.id.action_settings -> {
+ 				findNavController().navigate(R.id.action_libraryFragment_to_appSettingsFragment)
++				return true
+ 			}
+ 		}
+ 
+diff --git a/android/app/src/main/res/layout/fragment_amxx.xml b/android/app/src/main/res/layout/fragment_amxx.xml
+new file mode 100644
+index 0000000..d9b9900
+--- /dev/null
++++ b/android/app/src/main/res/layout/fragment_amxx.xml
+@@ -0,0 +1,233 @@
++<?xml version="1.0" encoding="utf-8"?>
++<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
++    xmlns:app="http://schemas.android.com/apk/res-auto"
++    android:layout_width="match_parent"
++    android:layout_height="match_parent"
++    android:orientation="vertical">
++
++    <com.google.android.material.progressindicator.LinearProgressIndicator
++        android:id="@+id/progress"
++        android:layout_width="match_parent"
++        android:layout_height="wrap_content"
++        android:indeterminate="true"
++        android:visibility="gone" />
++
++    <TextView
++        android:id="@+id/progressText"
++        android:layout_width="match_parent"
++        android:layout_height="wrap_content"
++        android:padding="12dp"
++        android:accessibilityLiveRegion="polite"
++        android:visibility="gone" />
++
++    <FrameLayout
++        android:layout_width="match_parent"
++        android:layout_height="0dp"
++        android:layout_weight="1">
++
++        <LinearLayout
++            android:id="@+id/mainPanel"
++            android:layout_width="match_parent"
++            android:layout_height="match_parent"
++            android:orientation="vertical">
++
++            <TextView
++                android:id="@+id/summary"
++                android:layout_width="match_parent"
++                android:layout_height="wrap_content"
++                android:paddingStart="16dp"
++                android:paddingTop="16dp"
++                android:paddingEnd="16dp"
++                android:textAppearance="?attr/textAppearanceTitleMedium" />
++
++            <TextView
++                android:id="@+id/gameNote"
++                android:layout_width="match_parent"
++                android:layout_height="wrap_content"
++                android:padding="16dp"
++                android:text="@string/amxx_game_note"
++                android:textColor="?attr/colorOnSurfaceVariant" />
++
++            <LinearLayout
++                android:layout_width="match_parent"
++                android:layout_height="wrap_content"
++                android:paddingStart="16dp"
++                android:paddingEnd="16dp"
++                android:orientation="horizontal">
++
++                <com.google.android.material.button.MaterialButton
++                    android:id="@+id/importButton"
++                    android:layout_width="0dp"
++                    android:layout_height="wrap_content"
++                    android:layout_weight="1"
++                    android:layout_marginEnd="8dp"
++                    android:text="@string/amxx_import" />
++
++                <com.google.android.material.button.MaterialButton
++                    android:id="@+id/backupButton"
++                    style="?attr/materialButtonOutlinedStyle"
++                    android:layout_width="0dp"
++                    android:layout_height="wrap_content"
++                    android:layout_weight="1"
++                    android:text="@string/amxx_export" />
++            </LinearLayout>
++
++            <com.google.android.material.tabs.TabLayout
++                android:id="@+id/tabs"
++                android:layout_width="match_parent"
++                android:layout_height="wrap_content"
++                app:tabMode="fixed" />
++
++            <TextView
++                android:id="@+id/sectionHint"
++                android:layout_width="match_parent"
++                android:layout_height="wrap_content"
++                android:padding="16dp"
++                android:textColor="?attr/colorOnSurfaceVariant" />
++
++            <FrameLayout
++                android:layout_width="match_parent"
++                android:layout_height="0dp"
++                android:layout_weight="1">
++
++                <androidx.recyclerview.widget.RecyclerView
++                    android:id="@+id/entries"
++                    android:layout_width="match_parent"
++                    android:layout_height="match_parent"
++                    android:paddingBottom="16dp"
++                    android:clipToPadding="false"
++                    app:layoutManager="androidx.recyclerview.widget.LinearLayoutManager" />
++
++                <TextView
++                    android:id="@+id/emptyText"
++                    android:layout_width="match_parent"
++                    android:layout_height="wrap_content"
++                    android:layout_gravity="center"
++                    android:gravity="center"
++                    android:padding="24dp"
++                    android:visibility="gone" />
++            </FrameLayout>
++        </LinearLayout>
++
++        <LinearLayout
++            android:id="@+id/previewPanel"
++            android:layout_width="match_parent"
++            android:layout_height="match_parent"
++            android:orientation="vertical"
++            android:padding="16dp"
++            android:visibility="gone">
++
++            <TextView
++                android:layout_width="match_parent"
++                android:layout_height="wrap_content"
++                android:text="@string/amxx_preview_title"
++                android:textAppearance="?attr/textAppearanceHeadlineSmall" />
++
++            <TextView
++                android:id="@+id/previewSource"
++                android:layout_width="match_parent"
++                android:layout_height="wrap_content"
++                android:paddingTop="12dp"
++                android:paddingBottom="12dp"
++                android:textAppearance="?attr/textAppearanceTitleMedium" />
++
++            <ScrollView
++                android:layout_width="match_parent"
++                android:layout_height="0dp"
++                android:layout_weight="1"
++                android:fillViewport="true">
++                <TextView
++                    android:id="@+id/previewDetails"
++                    android:layout_width="match_parent"
++                    android:layout_height="wrap_content"
++                    android:lineSpacingExtra="4dp"
++                    android:paddingBottom="16dp"
++                    android:textIsSelectable="true" />
++            </ScrollView>
++
++            <LinearLayout
++                android:layout_width="match_parent"
++                android:layout_height="wrap_content"
++                android:gravity="end"
++                android:orientation="horizontal">
++                <com.google.android.material.button.MaterialButton
++                    android:id="@+id/cancelImportButton"
++                    style="?attr/materialButtonOutlinedStyle"
++                    android:layout_width="wrap_content"
++                    android:layout_height="wrap_content"
++                    android:text="@string/amxx_cancel" />
++                <com.google.android.material.button.MaterialButton
++                    android:id="@+id/installButton"
++                    android:layout_width="wrap_content"
++                    android:layout_height="wrap_content"
++                    android:layout_marginStart="12dp"
++                    android:text="@string/amxx_install" />
++            </LinearLayout>
++        </LinearLayout>
++
++        <LinearLayout
++            android:id="@+id/editorPanel"
++            android:layout_width="match_parent"
++            android:layout_height="match_parent"
++            android:orientation="vertical"
++            android:padding="16dp"
++            android:visibility="gone">
++
++            <TextView
++                android:id="@+id/editorPath"
++                android:layout_width="match_parent"
++                android:layout_height="wrap_content"
++                android:textAppearance="?attr/textAppearanceTitleMedium"
++                android:textIsSelectable="true" />
++
++            <TextView
++                android:layout_width="match_parent"
++                android:layout_height="wrap_content"
++                android:paddingTop="8dp"
++                android:paddingBottom="12dp"
++                android:text="@string/amxx_game_note"
++                android:textColor="?attr/colorOnSurfaceVariant" />
++
++            <androidx.appcompat.widget.AppCompatEditText
++                android:id="@+id/editorText"
++                android:layout_width="match_parent"
++                android:layout_height="0dp"
++                android:layout_weight="1"
++                android:fontFamily="monospace"
++                android:gravity="top|start"
++                android:hint="@string/amxx_editor_hint"
++                android:inputType="textMultiLine|textNoSuggestions"
++                android:scrollbars="vertical"
++                android:textSize="14sp"
++                android:saveEnabled="false" />
++
++            <LinearLayout
++                android:layout_width="match_parent"
++                android:layout_height="wrap_content"
++                android:gravity="end"
++                android:orientation="horizontal">
++                <com.google.android.material.button.MaterialButton
++                    android:id="@+id/cancelEditorButton"
++                    style="?attr/materialButtonOutlinedStyle"
++                    android:layout_width="wrap_content"
++                    android:layout_height="wrap_content"
++                    android:text="@string/amxx_cancel" />
++                <com.google.android.material.button.MaterialButton
++                    android:id="@+id/saveEditorButton"
++                    android:layout_width="wrap_content"
++                    android:layout_height="wrap_content"
++                    android:layout_marginStart="12dp"
++                    android:text="@string/amxx_save" />
++            </LinearLayout>
++        </LinearLayout>
++
++        <View
++            android:id="@+id/busyCover"
++            android:layout_width="match_parent"
++            android:layout_height="match_parent"
++            android:background="#44151515"
++            android:clickable="true"
++            android:focusable="true"
++            android:visibility="gone" />
++    </FrameLayout>
++</LinearLayout>
+diff --git a/android/app/src/main/res/layout/row_amxx_entry.xml b/android/app/src/main/res/layout/row_amxx_entry.xml
+new file mode 100644
+index 0000000..37cbac7
+--- /dev/null
++++ b/android/app/src/main/res/layout/row_amxx_entry.xml
+@@ -0,0 +1,68 @@
++<?xml version="1.0" encoding="utf-8"?>
++<com.google.android.material.card.MaterialCardView
++    xmlns:android="http://schemas.android.com/apk/res/android"
++    xmlns:app="http://schemas.android.com/apk/res-auto"
++    android:layout_width="match_parent"
++    android:layout_height="wrap_content"
++    android:layout_marginStart="16dp"
++    android:layout_marginEnd="16dp"
++    android:layout_marginBottom="12dp"
++    app:cardCornerRadius="12dp"
++    app:cardElevation="0dp"
++    app:strokeWidth="1dp"
++    app:strokeColor="?attr/colorOutlineVariant">
++
++    <LinearLayout
++        android:layout_width="match_parent"
++        android:layout_height="wrap_content"
++        android:orientation="vertical"
++        android:padding="16dp">
++
++        <TextView
++            android:id="@+id/title"
++            android:layout_width="match_parent"
++            android:layout_height="wrap_content"
++            android:textAppearance="?attr/textAppearanceTitleMedium"
++            android:textIsSelectable="true" />
++
++        <TextView
++            android:id="@+id/subtitle"
++            android:layout_width="match_parent"
++            android:layout_height="wrap_content"
++            android:layout_marginTop="4dp"
++            android:textAppearance="?attr/textAppearanceBodySmall"
++            android:textColor="?attr/colorOnSurfaceVariant" />
++
++        <TextView
++            android:id="@+id/detail"
++            android:layout_width="match_parent"
++            android:layout_height="wrap_content"
++            android:layout_marginTop="12dp"
++            android:textIsSelectable="true" />
++
++        <LinearLayout
++            android:id="@+id/controls"
++            android:layout_width="match_parent"
++            android:layout_height="wrap_content"
++            android:layout_marginTop="8dp"
++            android:gravity="center_vertical|end"
++            android:orientation="horizontal">
++
++            <com.google.android.material.materialswitch.MaterialSwitch
++                android:id="@+id/loadSwitch"
++                android:layout_width="0dp"
++                android:layout_height="wrap_content"
++                android:layout_weight="1"
++                android:layout_marginEnd="12dp"
++                android:minHeight="48dp"
++                android:text="@string/amxx_load_at_start" />
++
++            <com.google.android.material.button.MaterialButton
++                android:id="@+id/actionButton"
++                style="?attr/materialButtonOutlinedStyle"
++                android:layout_width="wrap_content"
++                android:layout_height="wrap_content"
++                android:text="@string/amxx_remove" />
++        </LinearLayout>
++    </LinearLayout>
++</com.google.android.material.card.MaterialCardView>
+diff --git a/android/app/src/main/res/menu/menu_amxx.xml b/android/app/src/main/res/menu/menu_amxx.xml
+new file mode 100644
+index 0000000..09d44b9
+--- /dev/null
++++ b/android/app/src/main/res/menu/menu_amxx.xml
+@@ -0,0 +1,11 @@
++<menu xmlns:android="http://schemas.android.com/apk/res/android"
++    xmlns:app="http://schemas.android.com/apk/res-auto">
++    <item
++        android:id="@+id/action_amxx_compile"
++        android:title="@string/amxx_compile"
++        app:showAsAction="ifRoom" />
++    <item
++        android:id="@+id/action_amxx_refresh"
++        android:title="@string/amxx_refresh"
++        app:showAsAction="ifRoom" />
++</menu>
+diff --git a/android/app/src/main/res/menu/menu_library.xml b/android/app/src/main/res/menu/menu_library.xml
+index c38c93f..22d5187 100644
+--- a/android/app/src/main/res/menu/menu_library.xml
++++ b/android/app/src/main/res/menu/menu_library.xml
+@@ -1,5 +1,9 @@
+ <menu xmlns:android="http://schemas.android.com/apk/res/android"
+ 	xmlns:app="http://schemas.android.com/apk/res-auto">
++	<item
++		android:id="@+id/action_amxx"
++		android:title="@string/amxx_manager_title"
++		app:showAsAction="always" />
+ 	<item
+ 		android:id="@+id/action_settings"
+ 		android:icon="@drawable/ic_baseline_settings_24"
+diff --git a/android/app/src/main/res/navigation/nav_graph.xml b/android/app/src/main/res/navigation/nav_graph.xml
+index 2e4dbf9..b5f8d2b 100644
+--- a/android/app/src/main/res/navigation/nav_graph.xml
++++ b/android/app/src/main/res/navigation/nav_graph.xml
+@@ -14,7 +14,14 @@
+ 		<action
+ 			android:id="@+id/action_libraryFragment_to_appSettingsFragment"
+ 			app:destination="@id/appSettingsFragment" />
++		<action
++			android:id="@+id/action_libraryFragment_to_amxxFragment"
++			app:destination="@id/amxxFragment" />
+ 	</fragment>
++	<fragment
++		android:id="@+id/amxxFragment"
++		android:name="su.xash.engine.ui.amxx.AmxxFragment"
++		android:label="@string/amxx_manager_title" />
+ 	<fragment
+ 		android:id="@+id/gameSettingsFragment"
+ 		android:name="su.xash.engine.ui.settings.GameSettingsFragment"
+diff --git a/android/app/src/main/res/values/amxx_strings.xml b/android/app/src/main/res/values/amxx_strings.xml
+new file mode 100644
+index 0000000..0c1286d
+--- /dev/null
++++ b/android/app/src/main/res/values/amxx_strings.xml
+@@ -0,0 +1,61 @@
++<?xml version="1.0" encoding="utf-8"?>
++<resources>
++    <string name="amxx_manager_title">AMXX</string>
++    <string name="amxx_plugins_tab">Eklentiler</string>
++    <string name="amxx_configs_tab">Ayarlar</string>
++    <string name="amxx_modules_tab">Modüller</string>
++    <string name="amxx_import">Dosya ekle</string>
++    <string name="amxx_export">Yedek al</string>
++    <string name="amxx_refresh">Yenile</string>
++    <string name="amxx_compile">SMA Derle</string>
++    <string name="amxx_compiling">SMA derleniyor…</string>
++    <string name="amxx_compile_result">SMA Compiler 1.10.0.5488</string>
++    <string name="amxx_game_note">Değişiklikler yeni oyun başlatıldığında uygulanır.</string>
++    <string name="amxx_plugins_hint">.amxx veya ZIP paketi ekleyebilirsiniz. Anahtarlar açılışta yükleme seçimini gösterir; çalışma sonucu varsa eklenti ayrıntısında görünür.</string>
++    <string name="amxx_configs_hint">Ayarlarınız uygulama güncellendiğinde ve oyun yeniden açıldığında korunur. ZIP içe aktarma ile ayar dosyaları da kurulabilir.</string>
++    <string name="amxx_modules_hint">Modüller, eklentilerin ihtiyaç duyabildiği ek özelliklerdir. Buradaki durum, bu uygulamada kullanılabilen Android modüllerini gösterir.</string>
++    <string name="amxx_empty_plugins">Henüz eklenti yok. .amxx dosyası veya ZIP paketi ekleyin.</string>
++    <string name="amxx_empty_configs">Düzenlenebilir ayar dosyası bulunamadı.</string>
++    <string name="amxx_empty_modules">Modül bilgisi bulunamadı.</string>
++    <string name="amxx_load_at_start">Açılışta yükle</string>
++    <string name="amxx_load_accessibility">%1$s eklentisini açılışta yükle</string>
++    <string name="amxx_bundled">Uygulamayla gelen · %1$s</string>
++    <string name="amxx_imported">Eklenen eklenti · %1$s</string>
++    <string name="amxx_remove">Kaldır</string>
++    <string name="amxx_remove_accessibility">%1$s eklentisini kaldır</string>
++    <string name="amxx_remove_title">Eklenti kaldırılsın mı?</string>
++    <string name="amxx_remove_message">%1$s eklenti dosyası ve açılış listesindeki kaydı kaldırılacak. Paketle gelen diğer kaynak dosyaları korunur.</string>
++    <string name="amxx_edit">Düzenle</string>
++    <string name="amxx_config_row">Kalıcı ayar dosyası</string>
++    <string name="amxx_module_available">Kullanılabilir</string>
++    <string name="amxx_module_unavailable">Bu sürümde yok</string>
++    <string name="amxx_preview_title">Kurulum önizlemesi</string>
++    <string name="amxx_preview_counts">%1$d dosya kurulacak. %2$d mevcut dosya değiştirilecek.</string>
++    <string name="amxx_preview_plugins">Paketteki eklentiler</string>
++    <string name="amxx_preview_no_plugins">Bu pakette .amxx eklentisi yok; ayar veya oyun kaynakları içeriyor olabilir.</string>
++    <string name="amxx_preview_notes">Uyumluluk ve kurulum bilgisi</string>
++    <string name="amxx_preview_explanation">Dosyaların kurulması, tüm bağımlılıkların sağlandığı veya eklentinin oyunda çalıştığı anlamına gelmez. Kurulumdan sonra eklenti ayrıntılarını ve Modüller sekmesini kontrol edin.</string>
++    <string name="amxx_install">Kur</string>
++    <string name="amxx_cancel">Vazgeç</string>
++    <string name="amxx_save">Kaydet ve dön</string>
++    <string name="amxx_editor_hint">Dosya içeriği</string>
++    <string name="amxx_discard_title">Değişikliklerden vazgeçilsin mi?</string>
++    <string name="amxx_discard_message">Bu dosyada henüz kaydedilmemiş değişiklikler var.</string>
++    <string name="amxx_keep_editing">Düzenlemeye devam et</string>
++    <string name="amxx_loading">AMXX bilgileri yükleniyor…</string>
++    <string name="amxx_inspecting">Dosya inceleniyor…</string>
++    <string name="amxx_installing">Paket kuruluyor…</string>
++    <string name="amxx_discarding">Önizleme kapatılıyor…</string>
++    <string name="amxx_saving">Değişiklikler kaydediliyor…</string>
++    <string name="amxx_removing">Eklenti kaldırılıyor…</string>
++    <string name="amxx_loading_config">Ayar dosyası açılıyor…</string>
++    <string name="amxx_exporting">ZIP yedeği hazırlanıyor…</string>
++    <string name="amxx_wait">İşlemin tamamlanmasını bekleyin.</string>
++    <string name="amxx_plugin_updated">%1$s için açılış seçimi kaydedildi.</string>
++    <string name="amxx_plugin_removed">%1$s kaldırıldı.</string>
++    <string name="amxx_config_saved">Ayar dosyası kaydedildi.</string>
++    <string name="amxx_backup_saved">ZIP yedeği seçtiğiniz konuma kaydedildi.</string>
++    <string name="amxx_operation_failed">İşlem tamamlanamadı.</string>
++    <string name="amxx_error_title">İşlem tamamlanamadı</string>
++    <string name="amxx_changed_refresh_failed">%1$s\nListe yenilenemedi; Yenile seçeneğini kullanın.\n%2$s</string>
++</resources>
+diff --git a/android/app/src/main/res/values/strings.xml b/android/app/src/main/res/values/strings.xml
+index 923dcae..f0747a5 100644
+--- a/android/app/src/main/res/values/strings.xml
++++ b/android/app/src/main/res/values/strings.xml
+@@ -1,6 +1,6 @@
+ <?xml version="1.0" encoding="utf-8"?>
+ <resources>
+-	<string name="app_name" translatable="false">Xash3D FWGS</string>
++	<string name="app_name" translatable="false">Trueng Xash3D</string>
+ 	<string name="library">Library</string>
+ 	<string name="dedicated_server">Dedicated</string>
+ 	<string name="app_settings">Settings</string>
+diff --git a/engine/common/cmd.c b/engine/common/cmd.c
+index d640a99..975d999 100644
+--- a/engine/common/cmd.c
++++ b/engine/common/cmd.c
+@@ -17,6 +17,11 @@ GNU General Public License for more details.
+ #include "client.h"
+ #include "server.h"
+ #include "base_cmd.h"
++#if XASH_ANDROID
++#include <limits.h>
++#include <stdlib.h>
++#include <stdio.h>
++#endif
+ 
+ #define MAX_CMD_BUFFER	32768
+ #define MAX_CMD_LINE	2048
+@@ -1219,10 +1224,67 @@ static void Cmd_MakePrivileged_f( void )
+ Cmd_ExecScript
+ ===============
+ */
++#if XASH_ANDROID
++static byte *Cmd_LoadPrivateAmxxConfig( const char *filename, fs_offset_t *length )
++{
++	const char *root = getenv( "TRUENG_AMXX_ROOT" );
++	char config_root[PATH_MAX], canonical_root[PATH_MAX], canonical_file[PATH_MAX], candidate[PATH_MAX];
++	FILE *file;
++	byte *data;
++	long size;
++	int count;
++	if( !Cmd_CurrentCommandIsPrivileged() || !root || root[0] != '/' )
++		return NULL;
++	if( filename[0] != '/' )
++	{
++		const char prefix[] = "addons/amxmodx/configs/";
++		if( strncmp( filename, prefix, sizeof( prefix ) - 1 ))
++			return NULL;
++		count = Q_snprintf( candidate, sizeof( candidate ), "%s/%s", root, filename + sizeof( "addons/amxmodx/" ) - 1 );
++		if( count < 0 || (size_t)count >= sizeof( candidate ))
++			return NULL;
++		filename = candidate;
++	}
++	count = Q_snprintf( config_root, sizeof( config_root ), "%s/configs", root );
++	if( count < 0 || (size_t)count >= sizeof( config_root ) ||
++		!realpath( config_root, canonical_root ) || !realpath( filename, canonical_file ))
++		return NULL;
++	size_t root_length = strlen( canonical_root );
++	if( strncmp( canonical_file, canonical_root, root_length ) || canonical_file[root_length] != '/' )
++		return NULL;
++	file = fopen( canonical_file, "rb" );
++	if( !file )
++		return NULL;
++	if( fseek( file, 0, SEEK_END ) != 0 || ( size = ftell( file )) < 0 || size >= MAX_CMD_BUFFER || fseek( file, 0, SEEK_SET ) != 0 )
++	{
++		Con_Printf( S_ERROR "AMXX config is unreadable or exceeds command buffer: %s\n", filename );
++		fclose( file );
++		return NULL;
++	}
++	data = Mem_Malloc( cmd_pool, (size_t)size + 1 );
++	if( fread( data, 1, (size_t)size, file ) != (size_t)size )
++	{
++		Mem_Free( data );
++		fclose( file );
++		return NULL;
++	}
++	fclose( file );
++	data[size] = 0;
++	*length = size;
++	return data;
++}
++#endif
++
+ static void Cmd_ExecScript( const char *filename )
+ {
+ 	fs_offset_t len;
+-	byte *f = FS_LoadFile( filename, &len, false );
++	byte *f;
++#if XASH_ANDROID
++	if( filename[0] == '/' || !strncmp( filename, "addons/amxmodx/configs/", sizeof( "addons/amxmodx/configs/" ) - 1 ))
++		f = Cmd_LoadPrivateAmxxConfig( filename, &len );
++	else
++#endif
++		f = FS_LoadFile( filename, &len, false );
+ 
+ 	if( !f )
+ 	{
+@@ -1317,7 +1379,7 @@ Cmd_Exec_f
+ */
+ static void Cmd_Exec_f( void )
+ {
+-	string cfgpath;
++	char cfgpath[MAX_SYSPATH];
+ 
+ 	// early exit for stuffcmd
+ 	if( !Cmd_CurrentCommandIsPrivileged())
+diff --git a/engine/common/cvar.c b/engine/common/cvar.c
+index 68742c7..12bb081 100644
+--- a/engine/common/cvar.c
++++ b/engine/common/cvar.c
+@@ -16,6 +16,19 @@ GNU General Public License for more details.
+ #include <math.h>	// fabs...
+ #include "common.h"
+ #include "base_cmd.h"
++#include "trueng_engine_api.h"
++
++#if XASH_ANDROID
++static TruengCvarHookFn trueng_cvar_hook;
++
++EXPORT int Trueng_AMXX_SetCvarHook_v1( TruengCvarHookFn hook )
++{
++	if( trueng_cvar_hook && hook && trueng_cvar_hook != hook )
++		return 0;
++	trueng_cvar_hook = hook;
++	return 1;
++}
++#endif
+ 
+ static convar_t	*cvar_vars = NULL; // head of list
+ static poolhandle_t cvar_pool;
+@@ -589,8 +602,9 @@ Cvar_DirectFullSet
+ can set any protected cvars
+ ============
+ */
+-void Cvar_DirectFullSet( convar_t *var, const char *value, uint32_t flags )
++static void Cvar_DirectFullSetActual( void *pointer, const char *value, uint32_t flags )
+ {
++	convar_t *var = pointer;
+ 	size_t len = Q_strlen( value ) + 1;
+ 
+ 	var->string = Mem_Realloc( cvar_pool, var->string, len );
+@@ -602,8 +616,21 @@ void Cvar_DirectFullSet( convar_t *var, const char *value, uint32_t flags )
+ 	Cvar_Changed( var );
+ }
+ 
+-static void Cvar_SanitizeAndSet( convar_t *var, const char *value )
++void Cvar_DirectFullSet( convar_t *var, const char *value, uint32_t flags )
+ {
++#if XASH_ANDROID
++	if( trueng_cvar_hook )
++	{
++		trueng_cvar_hook( var, value, flags, Cvar_DirectFullSetActual );
++		return;
++	}
++#endif
++	Cvar_DirectFullSetActual( var, value, flags );
++}
++
++static void Cvar_SanitizeAndSetActual( void *pointer, const char *value, uint32_t flags )
++{
++	convar_t *var = pointer;
+ 	const char *fixed_string = Cvar_ValidateString( var, value );
+ 
+ 	// nothing to change
+@@ -615,7 +642,21 @@ static void Cvar_SanitizeAndSet( convar_t *var, const char *value )
+ 		return;
+ 
+ 	// and finally change the cvar itself
+-	Cvar_DirectFullSet( var, fixed_string, var->flags );
++	Cvar_DirectFullSetActual( var, fixed_string, flags );
++}
++
++static void Cvar_SanitizeAndSet( convar_t *var, const char *value )
++{
++#if XASH_ANDROID
++	// Bounds must run before userinfo/server-info broadcasts. In particular,
++	// clamping back to the current value must not publish the rejected input.
++	if( trueng_cvar_hook )
++	{
++		trueng_cvar_hook( var, value, var->flags, Cvar_SanitizeAndSetActual );
++		return;
++	}
++#endif
++	Cvar_SanitizeAndSetActual( var, value, var->flags );
+ }
+ 
+ /*
+diff --git a/engine/server/server.h b/engine/server/server.h
+index d61e51b..3093c9c 100644
+--- a/engine/server/server.h
++++ b/engine/server/server.h
+@@ -455,6 +455,7 @@ extern convar_t		sv_novis;
+ extern convar_t		sv_hostmap;
+ extern convar_t		sv_validate_changelevel;
+ extern convar_t		sv_maxclients;
++int SV_GetVisibleMaxClients( void );
+ extern convar_t		sv_userinfo_enable_penalty;
+ extern convar_t		sv_userinfo_penalty_time;
+ extern convar_t		sv_userinfo_penalty_multiplier;
+diff --git a/engine/server/sv_client.c b/engine/server/sv_client.c
+index 3bf32ac..4a88cc8 100644
+--- a/engine/server/sv_client.c
++++ b/engine/server/sv_client.c
+@@ -18,6 +18,24 @@ GNU General Public License for more details.
+ #include "const.h"
+ #include "server.h"
+ #include "net_encode.h"
++#include "trueng_engine_api.h"
++
++#if XASH_ANDROID
++static TruengDropPreFn trueng_drop_before;
++static TruengDropPostFn trueng_drop_after;
++
++EXPORT int Trueng_AMXX_SetDropHooks_v1( TruengDropPreFn before, TruengDropPostFn after )
++{
++	if( ( before == NULL ) != ( after == NULL ))
++		return 0;
++	if( trueng_drop_before && before &&
++		( trueng_drop_before != before || trueng_drop_after != after ))
++		return 0;
++	trueng_drop_before = before;
++	trueng_drop_after = after;
++	return 1;
++}
++#endif
+ 
+ // challenges are valid for two consecutive windows of this size (max lifetime ~10s).
+ #define CHALLENGE_WINDOW_SECONDS 5
+@@ -669,6 +687,11 @@ void SV_DropClient( sv_client_t *cl, qboolean crash )
+ 	if( cl->state == cs_zombie )
+ 		return;	// already dropped
+ 
++#if XASH_ANDROID
++	TruengDropPostFn after = trueng_drop_after;
++	void *drop_context = trueng_drop_before ? trueng_drop_before( cl->edict, crash ) : NULL;
++#endif
++
+ 	if( !crash )
+ 	{
+ 		// add the disconnect
+@@ -711,6 +734,11 @@ void SV_DropClient( sv_client_t *cl, qboolean crash )
+ 	// don't send to other clients
+ 	cl->edict = NULL;
+ 
++#if XASH_ANDROID
++	if( after && after == trueng_drop_after )
++		after( drop_context, crash );
++#endif
++
+ 	// send notification to all other clients
+ 	SV_FullClientUpdate( cl, &sv.reliable_datagram );
+ 
+@@ -1046,7 +1074,7 @@ static void SV_Info( netadr_t from, int protocolVersion )
+ 		Info_SetValueForKey( s, "team", svgame.globals->teamplay ? "1" : "0", sizeof( s ));
+ 		Info_SetValueForKey( s, "coop", svgame.globals->coop ? "1" : "0", sizeof( s ));
+ 		Info_SetValueForKeyf( s, "numcl", sizeof( s ), "%i", count );
+-		Info_SetValueForKeyf( s, "maxcl", sizeof( s ), "%i", svs.maxclients );
++		Info_SetValueForKeyf( s, "maxcl", sizeof( s ), "%i", SV_GetVisibleMaxClients() );
+ 		Info_SetValueForKey( s, "gamedir", GI->gamefolder, sizeof( s ));
+ 		Info_SetValueForKey( s, "password", SV_HavePassword() ? "1" : "0", sizeof( s ));
+ 
+diff --git a/engine/server/sv_game.c b/engine/server/sv_game.c
+index d4f0915..d78bef6 100644
+--- a/engine/server/sv_game.c
++++ b/engine/server/sv_game.c
+@@ -23,6 +23,19 @@ GNU General Public License for more details.
+ #include "const.h"
+ #include "render_api.h"	// modelstate_t
+ #include "ref_common.h" // decals
++#include "trueng_engine_api.h"
++
++#if XASH_ANDROID
++static TruengPrivateFreeFn trueng_private_free;
++
++EXPORT int Trueng_AMXX_SetPrivateFreeHook_v1( TruengPrivateFreeFn callback )
++{
++	if( trueng_private_free && callback && trueng_private_free != callback )
++		return 0;
++	trueng_private_free = callback;
++	return 1;
++}
++#endif
+ 
+ // GameAPI functions declarations
+ static int GAME_EXPORT pfnModelIndex( const char *m );
+@@ -958,6 +971,13 @@ static void GAME_EXPORT SV_FreePrivateData( edict_t *pEdict )
+ 	if( svgame.dllFuncs2.pfnOnFreeEntPrivateData != NULL )
+ 		svgame.dllFuncs2.pfnOnFreeEntPrivateData( pEdict );
+ 
++#if XASH_ANDROID
++	// Invalidate borrowed AMXX values after every GameDLL/Metamod cleanup
++	// callback, including post hooks, immediately before the storage is freed.
++	if( trueng_private_free && pEdict->pvPrivateData )
++		trueng_private_free( pEdict->pvPrivateData );
++#endif
++
+ 	if( Mem_IsAllocatedExt( svgame.mempool, pEdict->pvPrivateData ))
+ 		Mem_Free( pEdict->pvPrivateData );
+ 
+diff --git a/engine/server/sv_main.c b/engine/server/sv_main.c
+index 985e438..a33eca3 100644
+--- a/engine/server/sv_main.c
++++ b/engine/server/sv_main.c
+@@ -136,6 +136,7 @@ CVAR_DEFINE( public_server, "public", "0", 0, "change server type from private t
+ CVAR_DEFINE_AUTO( sv_novis, "0", 0, "force to ignore server visibility" );			// disable server culling entities by vis
+ CVAR_DEFINE( sv_pausable, "pausable", "1", 0, "allow players to pause or not" );
+ CVAR_DEFINE( sv_maxclients, "maxplayers", "1", FCVAR_LATCH, "server max capacity" );
++static CVAR_DEFINE_AUTO( sv_visiblemaxplayers, "-1", 0, "advertised player capacity; -1 uses actual capacity" );
+ CVAR_DEFINE_AUTO( sv_check_errors, "0", FCVAR_ARCHIVE, "check edicts for errors" );
+ CVAR_DEFINE_AUTO( sv_validate_changelevel, "0", 0, "test change level for level-designer errors" );
+ CVAR_DEFINE( sv_hostmap, "hostmap", "", 0, "keep name of last entered map" );
+@@ -730,6 +731,15 @@ A server info answer to master server.
+ Master will validate challenge and this server to public list
+ =================
+ */
++int SV_GetVisibleMaxClients( void )
++{
++	// Only server discovery is affected. Actual player allocation and network
++	// sign-on always retain svs.maxclients, including reserved admin slots.
++	if( !( sv_visiblemaxplayers.value >= 0.0f ) || sv_visiblemaxplayers.value > svs.maxclients )
++		return svs.maxclients;
++	return (int)sv_visiblemaxplayers.value;
++}
++
+ void SV_AddToMaster( netadr_t from, sizebuf_t *msg )
+ {
+ 	uint	challenge, challenge2, heartbeat_challenge;
+@@ -763,7 +773,7 @@ void SV_AddToMaster( netadr_t from, sizebuf_t *msg )
+ 	Info_SetValueForKeyf( s, "protocol", len, "%d", PROTOCOL_VERSION ); // protocol version
+ 	Info_SetValueForKeyf( s, "challenge", len, "%u", challenge ); // challenge number
+ 	Info_SetValueForKeyf( s, "players", len, "%d", clients ); // current player number, without bots
+-	Info_SetValueForKeyf( s, "max", len, "%d", svs.maxclients ); // max_players
++	Info_SetValueForKeyf( s, "max", len, "%d", SV_GetVisibleMaxClients() ); // advertised max_players
+ 	Info_SetValueForKeyf( s, "bots", len, "%d", bots ); // bot count
+ 	Info_SetValueForKey( s, "gamedir", GI->gamefolder, len ); // gamedir
+ 	Info_SetValueForKey( s, "map", sv.name, len ); // current map
+@@ -932,6 +942,7 @@ void SV_Init( void )
+ 	Cvar_RegisterVariable( &sv_edgefriction );
+ 	Cvar_RegisterVariable( &sv_stopspeed );
+ 	Cvar_RegisterVariable( &sv_maxclients );
++	Cvar_RegisterVariable( &sv_visiblemaxplayers );
+ 	Cvar_RegisterVariable( &sv_check_errors );
+ 	Cvar_RegisterVariable( &public_server );
+ 	Cvar_RegisterVariable( &sv_failuretime );
+diff --git a/engine/server/sv_query.c b/engine/server/sv_query.c
+index cdfc7d9..7dc3e19 100644
+--- a/engine/server/sv_query.c
++++ b/engine/server/sv_query.c
+@@ -46,7 +46,7 @@ static void SV_SourceQuery_Details( netadr_t from )
+ 
+ 	MSG_WriteShort( &buf, 0 );
+ 	MSG_WriteByte( &buf, client_count );
+-	MSG_WriteByte( &buf, svs.maxclients );
++	MSG_WriteByte( &buf, SV_GetVisibleMaxClients() );
+ 	MSG_WriteByte( &buf, bot_count );
+ 
+ 	MSG_WriteByte( &buf, Host_IsDedicated( ) ? 'd' : 'l' );
+diff --git a/filesystem/searchpath.c b/filesystem/searchpath.c
+index 260dae5..8ab9324 100644
+--- a/filesystem/searchpath.c
++++ b/filesystem/searchpath.c
+@@ -215,7 +215,19 @@ void FS_AddGameDirectory( const char *dir, uint flags )
+ 	// launcher assets must be mounted on top of engine assets, even if launcher runs base game
+ 	FS_AddArchive_Fullpath( &g_android_archive, dir, flags & ~FS_GAMEDIR_PATH );
+ 	if( FBitSet( flags, FS_GAMEDIR_PATH ))
++	{
+ 		FS_AddArchive_Fullpath( &g_android_archive, dir, flags );
++
++		// A game bundled in the engine APK has no separate launcher asset manager.
++		// Mount its extras above engine assets, but below loose game files.
++		if( !FBitSet( flags, FS_STATIC_PATH | FS_CUSTOM_PATH ) &&
++			!Q_stricmp( FS_Gamedir(), "cstrike" ))
++		{
++			const char *extras = getenv( "XASH3D_BUNDLED_GAME_EXTRAS" );
++			if( !COM_StringEmptyOrNULL( extras ))
++				FS_MountArchive_Fullpath( extras, FS_NOWRITE_PATH | FS_CUSTOM_PATH );
++		}
++	}
+ #endif
+ 
+ 	// add the directory to the search path
+diff --git a/public/trueng_engine_api.h b/public/trueng_engine_api.h
+new file mode 100644
+index 0000000..0ca70b1
+--- /dev/null
++++ b/public/trueng_engine_api.h
+@@ -0,0 +1,32 @@
++/* Typed, versioned source-level hooks for the bundled Android AMXX runtime.
++ * No engine-private client layout or instruction patching crosses this ABI. */
++#ifndef TRUENG_ENGINE_API_H
++#define TRUENG_ENGINE_API_H
++
++#include <stdint.h>
++
++#ifdef __cplusplus
++extern "C" {
++#endif
++
++typedef void (*TruengCvarNextFn)(void *cvar, const char *value, uint32_t flags);
++typedef void (*TruengCvarHookFn)(void *cvar, const char *value, uint32_t flags,
++	TruengCvarNextFn next);
++typedef void *(*TruengDropPreFn)(void *edict, int crash);
++typedef void (*TruengDropPostFn)(void *context, int crash);
++typedef int (*TruengSetCvarHookFn)(TruengCvarHookFn hook);
++typedef int (*TruengSetDropHooksFn)(TruengDropPreFn before, TruengDropPostFn after);
++typedef void (*TruengPrivateFreeFn)(void *privateData);
++typedef int (*TruengSetPrivateFreeHookFn)(TruengPrivateFreeFn callback);
++
++/* Setters return zero if another owner is installed. A null callback removes
++ * the hook. Registration and callbacks run on the engine's game thread. */
++int Trueng_AMXX_SetCvarHook_v1(TruengCvarHookFn hook);
++int Trueng_AMXX_SetDropHooks_v1(TruengDropPreFn before, TruengDropPostFn after);
++int Trueng_AMXX_SetPrivateFreeHook_v1(TruengPrivateFreeFn callback);
++
++#ifdef __cplusplus
++}
++#endif
++
++#endif
