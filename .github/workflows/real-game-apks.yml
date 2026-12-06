@@ -37,6 +37,26 @@ jobs:
           assert old in source, 'Xash3D app name has changed upstream'
           p.write_text(source.replace(old, new), encoding='utf-8')
           PY
+      - name: Add Viexa AMXX installer to FWGS launcher
+        run: |
+          cp android/viexa-installer/ViexaAddonsInstaller.kt native/xash3d/android/app/src/main/java/su/xash/engine/ViexaAddonsInstaller.kt
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path('native/xash3d/android/app/src/main/java/su/xash/engine/MainActivity.kt')
+          old = p.read_text(encoding='utf-8')
+          anchor = '\t\tcheckForEngineUpdate()'
+          assert old.count(anchor) == 1, 'FWGS startup structure changed'
+          hook = (
+              '\t\tval viexaInstaller = ViexaAddonsInstaller(this)\n'
+              '\t\tbinding.toolbar.menu.add("Viexa: AMXX 1.9 kurulumu").setOnMenuItemClickListener {\n'
+              '\t\t\tviexaInstaller.start()\n'
+              '\t\t\ttrue\n'
+              '\t\t}\n'
+              '\t\tviexaInstaller.offerOnFirstLaunch()\n'
+              + anchor
+          )
+          p.write_text(old.replace(anchor, hook, 1), encoding='utf-8')
+          PY
       - name: Set up engine Android dependencies
         working-directory: native/xash3d
         run: |
