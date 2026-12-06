@@ -52,7 +52,7 @@ jobs:
           set -e
           if [ "$result" -ne 0 ]; then
             echo "::warning::Unmodified 1.8.2 compiler crashed outside GDB on modern 32-bit Linux; rerunning under debugger to verify it can emit a valid plugin."
-            gdb --batch -ex 'set pagination off' -ex run -ex 'bt 20' --args ./amxxpc /tmp/amxx-182/plugins/admin.sma -i/tmp/amxx-182/plugins/include -o/tmp/trueng-182-admin.amxx
+            gdb --batch -ex 'set pagination off' -ex run --args ./amxxpc /tmp/amxx-182/plugins/admin.sma -i/tmp/amxx-182/plugins/include -o/tmp/trueng-182-admin.amxx
           fi
           python3 "$GITHUB_WORKSPACE/scripts/trueng/probe_amxx182.py" /tmp/trueng-182-admin.amxx
           echo "::notice::Legacy 1.8.2 compiler proof only. Native Android engine core is not ported or tested."
