@@ -8582,7 +8582,7 @@ diff --git a/amxmodx/TruengParamBridge.h b/amxmodx/TruengParamBridge.h
 new file mode 100644
 --- /dev/null
 +++ b/amxmodx/TruengParamBridge.h
-@@ -0,0 +0,71 @@
+@@ -0,0 +1,68 @@
 +#pragma once
 +#include <algorithm>
 +#include <cstring>
