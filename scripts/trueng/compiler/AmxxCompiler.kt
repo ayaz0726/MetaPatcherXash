@@ -46,7 +46,16 @@ internal object AmxxCompiler {
             if (!output.isFile || output.length() == 0L)
                 return "SMA Compiler 1.10.0.5488 — Derleme başarısız.\n\n$report"
 
-            AmxxFiles.inspectPlugin(output)
+            try {
+                AmxxFiles.inspectPlugin(output)
+            } catch (validation: IOException) {
+                // The compiler may produce a file that fails APK-side validation.
+                // Do not hide the actual compiler diagnostics from the user.
+                return "SMA Compiler 1.10.0.5488 — AMXX doğrulama hatası.\n" +
+                    "Dosya: ${baseName}.amxx (${output.length()} bayt)\n" +
+                    "Hata: ${validation.message ?: "Bilinmeyen hata"}\n\n" +
+                    "Derleyici çıktısı:\n$report"
+            }
             val destination = AmxxFiles.inside(File(root, "plugins"), "${baseName}.amxx")
             AmxxFiles.copyFile(output, destination)
             AmxxFiles.setEnabled(root, "${baseName}.amxx", true)
