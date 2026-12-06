@@ -465,7 +465,7 @@ new file mode 100644
 index 0000000..165f754
 --- /dev/null
 +++ b/android/app/src/main/java/su/xash/engine/model/AmxxRepository.kt
-@@ -0,0 +1,312 @@
+@@ -0,0 +1,326 @@
 +package su.xash.engine.model
 +
 +import android.content.Context
@@ -494,7 +494,8 @@ index 0000000..165f754
 +    data class ImportPreview(val id: String, val title: String, val pluginNames: List<String>, val fileCount: Int, val replacedCount: Int, val warnings: List<String>)
 +    data class ImportResult(val message: String)
 +
-+    private fun root(context: Context) = File(context.filesDir, DIRECTORY)
++    // Share the ordinary CS addons folder with ZArchiver and the native runtime.
++    private fun root(context: Context) = File(game(context), "addons/amxmodx")
 +    private fun game(context: Context) = File(Prefs.getGamePath(context), "cstrike")
 +    private fun previews(context: Context) = File(context.cacheDir, "amxx-imports")
 +    private fun transactions(context: Context) = File(context.filesDir, "trueng/amxx-backups")
@@ -503,6 +504,19 @@ index 0000000..165f754
 +    fun prepare(context: Context): File {
 +        val directory = root(context)
 +        AmxxFiles.mkdir(directory)
++        // Preserve previously installed private plugins when upgrading to the
++        // public game tree. Existing external files always win.
++        val oldRoot = File(context.filesDir, DIRECTORY)
++        if (!File(directory, ".trueng-assets.properties").exists() && oldRoot.isDirectory) {
++            oldRoot.walkTopDown()
++                .onEnter { !java.nio.file.Files.isSymbolicLink(it.toPath()) }
++                .filter { it.isFile }
++                .forEach { source ->
++                    val relative = source.relativeTo(oldRoot).invariantSeparatorsPath
++                    val destination = AmxxFiles.inside(directory, relative)
++                    if (!destination.exists()) AmxxFiles.copyFile(source, destination)
++                }
++        }
 +        transactions(context).listFiles()?.filter { it.isDirectory }?.forEach { AmxxFiles.recover(directory, it) }
 +        if (preparedRoot == directory.absolutePath && File(directory, ".trueng-assets.properties").isFile) return directory
 +        val hashesFile = File(directory, ".trueng-assets.properties")
@@ -1114,7 +1128,7 @@ new file mode 100644
 index 0000000..1b5d64c
 --- /dev/null
 +++ b/android/app/src/main/java/su/xash/engine/ui/amxx/AmxxFragment.kt
-@@ -0,0 +1,251 @@
+@@ -0,0 +1,256 @@
 +package su.xash.engine.ui.amxx
 +
 +import android.os.Bundle
@@ -1156,6 +1170,9 @@ index 0000000..1b5d64c
 +    // returns to the new Fragment after an Activity recreation.
 +    private val openDocument = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
 +        if (uri != null) model.previewImport(uri)
++    }
++    private val openSma = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
++        if (uri != null) model.compileSma(uri)
 +    }
 +    private val createBackup = registerForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { uri ->
 +        if (uri != null) model.exportBackup(uri)
@@ -1272,10 +1289,10 @@ index 0000000..1b5d64c
 +
 +        state.notice?.let { notice ->
 +            model.consumeNotice()
-+            if (notice.error) {
++            if (notice.error || notice.dialog) {
 +                activeDialog?.dismiss()
 +                activeDialog = MaterialAlertDialogBuilder(requireContext())
-+                    .setTitle(R.string.amxx_error_title)
++                    .setTitle(if (notice.error) R.string.amxx_error_title else R.string.amxx_compile_result)
 +                    .setMessage(notice.text)
 +                    .setPositiveButton(android.R.string.ok, null)
 +                    .show()
@@ -1352,9 +1369,11 @@ index 0000000..1b5d64c
 +    }
 +
 +    override fun onMenuItemSelected(menuItem: MenuItem): Boolean {
-+        if (menuItem.itemId != R.id.action_amxx_refresh) return false
-+        model.refresh()
-+        return true
++        return when (menuItem.itemId) {
++            R.id.action_amxx_refresh -> { model.refresh(); true }
++            R.id.action_amxx_compile -> { openSma.launch(arrayOf("*/*")); true }
++            else -> false
++        }
 +    }
 +
 +    override fun onDestroyView() {
@@ -1371,7 +1390,7 @@ new file mode 100644
 index 0000000..7c9713c
 --- /dev/null
 +++ b/android/app/src/main/java/su/xash/engine/ui/amxx/AmxxViewModel.kt
-@@ -0,0 +1,194 @@
+@@ -0,0 +1,208 @@
 +package su.xash.engine.ui.amxx
 +
 +import android.app.Application
@@ -1387,13 +1406,14 @@ index 0000000..7c9713c
 +import kotlinx.coroutines.withContext
 +import su.xash.engine.R
 +import su.xash.engine.model.AmxxRepository
++import su.xash.engine.model.AmxxCompiler
 +
 +class AmxxViewModel(application: Application) : AndroidViewModel(application) {
 +    data class Editor(val path: String, val original: String, val text: String) {
 +        val changed: Boolean get() = original != text
 +    }
 +
-+    data class Notice(val text: String, val error: Boolean = false)
++    data class Notice(val text: String, val error: Boolean = false, val dialog: Boolean = false)
 +
 +    internal data class State(
 +        val snapshot: AmxxRepository.Snapshot? = null,
@@ -1433,6 +1453,19 @@ index 0000000..7c9713c
 +        perform(R.string.amxx_inspecting) { before ->
 +            withDocumentPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) {
 +                before.copy(preview = AmxxRepository.previewImport(app, uri), notice = null)
++            }
++        }
++    }
++
++    fun compileSma(uri: Uri) {
++        if (mutableState.value?.busy == true) {
++            pendingDocument = { compileSma(uri) }
++            return
++        }
++        perform(R.string.amxx_compiling) { before ->
++            withDocumentPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) {
++                val report = AmxxCompiler.compile(app, uri)
++                reload(before.copy(tab = 0)).copy(notice = Notice(report, dialog = true))
 +            }
 +        }
 +    }
@@ -1902,9 +1935,13 @@ new file mode 100644
 index 0000000..09d44b9
 --- /dev/null
 +++ b/android/app/src/main/res/menu/menu_amxx.xml
-@@ -0,0 +1,7 @@
+@@ -0,0 +1,11 @@
 +<menu xmlns:android="http://schemas.android.com/apk/res/android"
 +    xmlns:app="http://schemas.android.com/apk/res-auto">
++    <item
++        android:id="@+id/action_amxx_compile"
++        android:title="@string/amxx_compile"
++        app:showAsAction="ifRoom" />
 +    <item
 +        android:id="@+id/action_amxx_refresh"
 +        android:title="@string/amxx_refresh"
@@ -1948,7 +1985,7 @@ new file mode 100644
 index 0000000..0c1286d
 --- /dev/null
 +++ b/android/app/src/main/res/values/amxx_strings.xml
-@@ -0,0 +1,58 @@
+@@ -0,0 +1,61 @@
 +<?xml version="1.0" encoding="utf-8"?>
 +<resources>
 +    <string name="amxx_manager_title">AMXX</string>
@@ -1958,6 +1995,9 @@ index 0000000..0c1286d
 +    <string name="amxx_import">Dosya ekle</string>
 +    <string name="amxx_export">Yedek al</string>
 +    <string name="amxx_refresh">Yenile</string>
++    <string name="amxx_compile">SMA Derle</string>
++    <string name="amxx_compiling">SMA derleniyor…</string>
++    <string name="amxx_compile_result">SMA Compiler 1.10.0.5488</string>
 +    <string name="amxx_game_note">Değişiklikler yeni oyun başlatıldığında uygulanır.</string>
 +    <string name="amxx_plugins_hint">.amxx veya ZIP paketi ekleyebilirsiniz. Anahtarlar açılışta yükleme seçimini gösterir; çalışma sonucu varsa eklenti ayrıntısında görünür.</string>
 +    <string name="amxx_configs_hint">Ayarlarınız uygulama güncellendiğinde ve oyun yeniden açıldığında korunur. ZIP içe aktarma ile ayar dosyaları da kurulabilir.</string>

@@ -67,6 +67,9 @@ def main():
         shutil.rmtree(OUTPUT)
     for directory in ("configs", "plugins", "data"):
         (OUTPUT / directory).mkdir(parents=True, exist_ok=True)
+    # Ship exact-version include files for the on-device SMA compiler.
+    shutil.copytree(SOURCE / "plugins/include", OUTPUT / "scripting/include", dirs_exist_ok=True)
+
     for config_dir in (SOURCE / "configs", SOURCE / "configs/cstrike"):
         for config in config_dir.iterdir():
             if config.is_file():

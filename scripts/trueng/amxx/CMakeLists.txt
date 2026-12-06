@@ -45,6 +45,31 @@ endif()
 if(NOT ANDROID)
     message(FATAL_ERROR "Use the Android NDK toolchain for the AMXX plugin")
 endif()
+
+# Android JNI variant of the exact AMXX 5488 Pawn compiler, not an ELF executable.
+set(TRUENG_PC_ROOT "${TRUENG_AMXX_ROOT}/compiler/libpc300")
+set(TRUENG_PC_SOURCES sc1.c sc2.c sc3.c sc4.c sc5.c sc6.c sc7.c scvars.c scmemfil.c
+    scstate.c sclist.c sci18n.c libpawnc.c prefix.c memfile.c sp_symhash.c)
+list(TRANSFORM TRUENG_PC_SOURCES PREPEND "${TRUENG_PC_ROOT}/")
+set(TRUENG_DRIVER_ROOT "${TRUENG_AMXX_ROOT}/compiler/amxxpc")
+set(TRUENG_DRIVER_SOURCE "${TRUENG_DRIVER_ROOT}/amxxpc.cpp")
+set_source_files_properties("${TRUENG_DRIVER_SOURCE}" PROPERTIES
+    COMPILE_DEFINITIONS "EMSCRIPTEN;TRUENG_ANDROID_COMPILER;main=trueng_amxxpc_main")
+add_library(trueng_pawn_compiler SHARED
+    ${TRUENG_PC_SOURCES}
+    "${TRUENG_DRIVER_SOURCE}"
+    "${TRUENG_DRIVER_ROOT}/Binary.cpp"
+    "${TRUENG_DRIVER_ROOT}/amx.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/android_compiler_jni.cpp")
+target_include_directories(trueng_pawn_compiler PRIVATE
+    "${TRUENG_PC_ROOT}" "${TRUENG_DRIVER_ROOT}"
+    "${TRUENG_AMXX_ROOT}/public" "${TRUENG_AMXX_ROOT}/third_party"
+    "${CMAKE_CURRENT_BINARY_DIR}/generated")
+target_compile_definitions(trueng_pawn_compiler PRIVATE LINUX _LINUX POSIX
+    PAWN_CELL_SIZE=32 ENABLE_BINRELOC NO_MAIN PAWNC_DLL HAVE_STDINT_H _GNU_SOURCE
+    AMX_ALIGN AMX_ANSIONLY AMXX_GENERATED_BUILD)
+target_link_libraries(trueng_pawn_compiler PRIVATE z dl m)
+set_target_properties(trueng_pawn_compiler PROPERTIES OUTPUT_NAME "trueng_pawn_compiler")
 if(ANDROID_ABI STREQUAL "armeabi-v7a")
     set(TRUENG_ARCH armv7l)
 elseif(ANDROID_ABI STREQUAL "arm64-v8a")

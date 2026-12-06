@@ -64,7 +64,7 @@ for TRUENG_ABI in "${TRUENG_BUILD_ABIS[@]}"; do
         "-DANDROID_ABI=$TRUENG_ABI" \
         -DANDROID_PLATFORM=android-21 \
         -DANDROID_STL=c++_static
-    "$TRUENG_CMAKE" --build "$TRUENG_ABI_BUILD" --target trueng_amxx_all --parallel "$TRUENG_JOBS"
+    "$TRUENG_CMAKE" --build "$TRUENG_ABI_BUILD" --target trueng_amxx_all trueng_pawn_compiler --parallel "$TRUENG_JOBS"
     TRUENG_MANIFEST="$TRUENG_ABI_BUILD/trueng-amxx-libraries-Release.txt"
     if [[ ! -s "$TRUENG_MANIFEST" ]]; then
         printf 'AMXX did not produce its library manifest: %s\n' "$TRUENG_MANIFEST" >&2
@@ -77,6 +77,12 @@ for TRUENG_ABI in "${TRUENG_BUILD_ABIS[@]}"; do
     for TRUENG_OLD_MODULE in "$TRUENG_JNI_DIR"/lib*_amxx_android_"$TRUENG_LIB_ARCH".so; do
         [[ ! -e "$TRUENG_OLD_MODULE" ]] || rm -- "$TRUENG_OLD_MODULE"
     done
+    TRUENG_COMPILER_LIB="$TRUENG_ABI_BUILD/libtrueng_pawn_compiler.so"
+    if [[ ! -s "$TRUENG_COMPILER_LIB" ]]; then
+        printf 'Android Pawn compiler is missing for %s\n' "$TRUENG_ABI" >&2
+        exit 1
+    fi
+    install -m 755 -- "$TRUENG_COMPILER_LIB" "$TRUENG_JNI_DIR/"
     TRUENG_MODULE_COUNT=0
     while IFS='|' read -r TRUENG_NAME TRUENG_LIBRARY TRUENG_LIBRARY_NAME TRUENG_LIBRARY_CLASS; do
         [[ -n "$TRUENG_NAME" ]] || continue

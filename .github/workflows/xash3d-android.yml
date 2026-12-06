@@ -31,9 +31,14 @@ jobs:
       - name: Apply the bundled game launcher changes
         run: python3 scripts/trueng/prepare_engine.py
 
+      - name: Include the Android SMA compiler source
+        run: |
+          install -m 644 scripts/trueng/compiler/AmxxCompiler.kt native/xash3d/android/app/src/main/java/su/xash/engine/model/AmxxCompiler.kt
+
       - name: Build the 5488 Pawn compiler and standard plugins
         run: |
           git -C native/amxmodx apply "$GITHUB_WORKSPACE/scripts/trueng/amxx-android.patch"
+          git -C native/amxmodx apply "$GITHUB_WORKSPACE/scripts/trueng/compiler-android.patch"
           git -C native/amxmodx/public/amtl apply "$GITHUB_WORKSPACE/scripts/trueng/amtl-android.patch"
           git -C native/metamod apply "$GITHUB_WORKSPACE/scripts/trueng/metamod-android.patch"
           bash scripts/trueng/build_amxx_compiler.sh
