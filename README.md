@@ -1,4 +1,4 @@
-# Trueng Xash3D FWGS + CS16Client (Android)
+# Viexa Xash3D FWGS + CS16Client (Android)
 
 This repository now has **two distinct build paths**. Do not confuse the UI demo with the native game applications.
 
@@ -6,8 +6,8 @@ This repository now has **two distinct build paths**. Do not confuse the UI demo
 
 Run [Build REAL FWGS and CS16Client APKs](.github/workflows/real-game-apks.yml) in GitHub Actions.
 
-- `Trueng-Xash3D-FWGS-real-engine-apk`: compiles the actual Android Xash3D FWGS source from `native/xash3d`.
-- `Trueng-CS16Client-real-game-apk`: clones the FWGS CS16Client source with submodules and builds its Android application.
+- `Viexa-Xash3D-FWGS-real-engine-apk`: compiles the actual Android Xash3D FWGS source from `native/xash3d`.
+- `Viexa-CS16Client-real-game-apk`: clones the FWGS CS16Client source with submodules and builds its Android application.
 - Both are standalone Android **packages**, but CS16Client is a game client that requires the compatible Xash3D engine and user-supplied Counter-Strike game data.
 - The CI jobs check for actual ARM64 engine/game native libraries. Build success does **not** verify in-game behavior.
 
@@ -26,7 +26,7 @@ User-supplied reference files examined for local private integration:
 - `addons/amxmodx/dlls/libmm_amxmodx_arm64.so`
 - `addons/amxmodx/modules/libamxx_*_arm64.so` and ReAPI, YaPB, eBot
 - The reference Metamod is reported as Metamod-R 1.3.0.149.
-- The reference AMXX core contains a version string **1.9.0.5303**, while an earlier Trueng 118 MB test APK contains **1.10.0.5488**. These binaries/modules must not be mixed indiscriminately.
+- The reference AMXX core contains a version string **1.9.0.5303**, while an earlier Viexa 118 MB test APK contains **1.10.0.5488**. These binaries/modules must not be mixed indiscriminately.
 - The provided `addons.zip` does **not** contain a compiled `zombie_plague40.amxx`. The user has supplied source `.sma`, but it must be compiled to a matching `.amxx` before the mod can run.
 
 For privacy and redistribution reasons, the user-supplied binary addons archive is **not committed** into this public source repo. Instead the user can install that local archive into an existing, legally supplied `xash/cstrike` game directory and preserve the existing plugins.
