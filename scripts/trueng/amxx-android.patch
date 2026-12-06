@@ -3791,7 +3791,7 @@ index d5ae1c7..dc1187d 100755
 +	    g_pCurNative->amx != amx || g_pCurNative->style != 1 ||
 +	    !g_TruengParamBridge->Convert(params[1]))
 +	{
-+		LogError(amx, AMX_ERR_NATIVE, "Invalid reference in style-1 param_convert(%d)", params[1]);
++		LogError(amx, AMX_ERR_NATIVE, "Invalid reference in style-1 param_convert(%d), reason=%d", params[1], g_TruengParamBridge ? g_TruengParamBridge->failureCode : 0);
 +		amx_RaiseError(amx, AMX_ERR_NATIVE);
 +		return 0;
 +	}
@@ -8604,37 +8604,34 @@ new file mode 100644
 +    AMX *provider;
 +    cell savedHeap;
 +    int parameterCount;
++    int failureCode = 0;
 +    std::vector<TruengConvertedParameter> converted;
 +
 +    TruengParamBridge(AMX *source, AMX *destination, int count)
 +      : caller(source), provider(destination), savedHeap(destination->hea), parameterCount(count) {}
 +
 +    bool Convert(cell index) {
-+        if (index < 1 || index > parameterCount) return false;
++        if (index < 1 || index > parameterCount) { failureCode = 1; return false; }
 +        // The Pawn ABI places argument 1 at frm + 3 cells. Read the
 +        // current stack slot rather than the host call's raw pointer.
 +        const cell offset = provider->frm + (index + 2) * sizeof(cell);
 +        cell *slot = nullptr;
-+        if (amx_GetAddr(provider, offset, &slot) != AMX_ERR_NONE)
-+            return false;
++        if (amx_GetAddr(provider, offset, &slot) != AMX_ERR_NONE) { failureCode = 2; return false; }
 +        const cell sourceOffset = *slot;
-+        if (sourceOffset < 0 || sourceOffset % sizeof(cell))
-+            return false;
++        if (sourceOffset < 0 || sourceOffset % sizeof(cell)) { failureCode = 3; return false; }
 +        cell *source = nullptr;
-+        if (amx_GetAddr(caller, sourceOffset, &source) != AMX_ERR_NONE)
-+            return false;
++        if (amx_GetAddr(caller, sourceOffset, &source) != AMX_ERR_NONE) { failureCode = 4; return false; }
 +        // Distinguish static/heap and stack allocations to avoid crossing
 +        // the unallocated area of the caller's VM.
 +        const cell end = sourceOffset < caller->hea ? caller->hea : caller->stp;
-+        if (end <= sourceOffset) return false;
++        if (end <= sourceOffset) { failureCode = 5; return false; }
 +        constexpr size_t maxCells = 1024;
 +        const size_t available = static_cast<size_t>(end - sourceOffset) / sizeof(cell);
 +        const size_t count = std::min(available, maxCells);
-+        if (count == 0) return false;
++        if (count == 0) { failureCode = 6; return false; }
 +        cell temporaryOffset = 0;
 +        cell *destination = nullptr;
-+        if (amx_Allot(provider, static_cast<int>(count), &temporaryOffset, &destination) != AMX_ERR_NONE)
-+            return false;
++        if (amx_Allot(provider, static_cast<int>(count), &temporaryOffset, &destination) != AMX_ERR_NONE) { failureCode = 7; return false; }
 +        TruengConvertedParameter mapping;
 +        mapping.caller = source;
 +        mapping.provider = destination;
