@@ -69,6 +69,14 @@ def main():
         (OUTPUT / directory).mkdir(parents=True, exist_ok=True)
     # Ship exact-version include files for the on-device SMA compiler.
     shutil.copytree(SOURCE / "plugins/include", OUTPUT / "scripting/include", dirs_exist_ok=True)
+    # Standard AMXX ships scripting sources as well as headers. Users should be
+    # able to inspect/recompile stock plugins from the installed game directory.
+    # Keep both cstrike and generic plugin sources in one scripting tree.
+    for name in STOCK:
+        shutil.copy2(SOURCE / "plugins" / (name + ".sma"), OUTPUT / "scripting" / (name + ".sma"))
+    for name in CS_STOCK:
+        shutil.copy2(SOURCE / "plugins/cstrike" / (name + ".sma"), OUTPUT / "scripting" / (name + ".sma"))
+    shutil.copy2(SOURCE / "plugins/cstrike/csstats.sma", OUTPUT / "scripting/csstats.sma")
 
     for config_dir in (SOURCE / "configs", SOURCE / "configs/cstrike"):
         for config in config_dir.iterdir():

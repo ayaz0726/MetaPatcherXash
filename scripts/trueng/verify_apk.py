@@ -172,8 +172,25 @@ def verify(apk: Path, abis: list[str]) -> None:
             raise ValueError(f"Unexpected standard AMXX plugin order: {enabled}")
         module_lines = archive.read("assets/trueng/amxx/configs/modules.ini").decode().splitlines()
         preloaded = [line.split(";", 1)[0].strip() for line in module_lines if line.split(";", 1)[0].strip()]
-        if preloaded != ["sqlite"]:
-            raise ValueError("SQLite must supply SQLx before automatic library selection")
+        expected_preloads = [
+            "fun", "engine", "fakemeta", "cstrike", "csx", "nvault",
+            "sockets", "regex", "json", "sqlite", "hamsandwich",
+        ]
+        if preloaded != expected_preloads or not set(preloaded).issubset(MODULES):
+            raise ValueError(f"Unexpected Android classic module preload order: {preloaded}")
+        # Verify what users actually see under cstrike/addons/amxmodx/scripting.
+        # The Android installer copies these assets to the public game directory.
+        scripting = "assets/trueng/amxx/scripting/"
+        for include in ("amxmodx.inc", "amxmisc.inc", "fakemeta.inc",
+                        "hamsandwich.inc", "cstrike.inc", "xs.inc"):
+            path = scripting + "include/" + include
+            if path not in names or not archive.read(path):
+                raise ValueError(f"Missing SMA compiler include: {path}")
+        for source in ("admin.sma", "admincmd.sma", "statsx.sma", "csstats.sma"):
+            path = scripting + source
+            if path not in names or not archive.read(path):
+                raise ValueError(f"Missing standard scripting source: {path}")
+
         for dictionary in ("adminhelp", "multilingual", "common", "languages"):
             path = f"assets/trueng/amxx/data/lang/{dictionary}.txt"
             if path not in names:
