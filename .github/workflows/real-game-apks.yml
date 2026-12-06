@@ -108,6 +108,18 @@ jobs:
           assert '<string name="app_name">CS16Client</string>' in old
           p.write_text(old.replace('<string name="app_name">CS16Client</string>', '<string name="app_name">Viexa CS16Client</string>'), encoding='utf-8')
           PY
+      - name: Include CS16Client touch menus, textures and YaPB assets
+        run: |
+          set -eu
+          extras=native/cs16-client/3rdparty/cs16client-extras
+          output=native/cs16-client/android/app/src/main/assets
+          test -f "$extras/touch/radioselector.cfg"
+          test -d "$extras/gfx/shell"
+          mkdir -p "$output"
+          cp -a "$extras/." "$output/"
+          cp -a native/cs16-client/3rdparty/yapb/cfg/. "$output/"
+          test -f "$output/touch/radioselector.cfg"
+          test -d "$output/gfx/shell"
       - name: Compile CS16Client Android APK
         working-directory: native/cs16-client/android
         run: |
@@ -117,6 +129,9 @@ jobs:
         run: |
           test -s native/cs16-client/android/app/build/outputs/apk/git/debug/app-git-debug.apk
           unzip -l native/cs16-client/android/app/build/outputs/apk/git/debug/app-git-debug.apk | grep -q 'lib/arm64-v8a/libcs_android_arm64.so'
+          # Fail rather than ship an engine that renders purple/black touch icons.
+          unzip -l native/cs16-client/android/app/build/outputs/apk/git/debug/app-git-debug.apk | grep -q 'assets/touch/radioselector.cfg'
+          unzip -l native/cs16-client/android/app/build/outputs/apk/git/debug/app-git-debug.apk | grep -q 'assets/gfx/shell/'
       - name: Name Viexa CS16Client APK
         run: mv native/cs16-client/android/app/build/outputs/apk/git/debug/app-git-debug.apk native/cs16-client/android/app/build/outputs/apk/git/debug/Viexa-CS16Client.apk
       - name: Upload real CS16Client APK
