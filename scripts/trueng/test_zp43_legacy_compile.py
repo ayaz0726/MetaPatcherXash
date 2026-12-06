@@ -49,7 +49,7 @@ def check_container(data: bytes) -> dict[str, int]:
         image = zlib.decompress(data[offset:offset + packed])
         if len(image) != length:
             raise ValueError(f"AMXX image size mismatch {len(image)} != {length}")
-        file_size, _, hdr_magic = struct.unpack_from("<IHH", image, 0)
+        file_size, hdr_magic, _ = struct.unpack_from("<IHH", image, 0)
         amx_code, amx_data, hea, stp = struct.unpack_from("<IIII", image, 12)
         if hdr_magic != 0xF1E0 or not (
             56 <= amx_code <= file_size <= len(image)
