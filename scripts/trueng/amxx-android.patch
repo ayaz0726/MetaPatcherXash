@@ -8622,7 +8622,7 @@ new file mode 100644
 +        // Allocate before entering amx_ExecPerf. The portable interpreter
 +        // caches its heap bounds at entry and does not support new heap
 +        // allocations made inside a running Pawn native callback.
-+        const int preferred[] = {2048, 1024, 512, 256, 128, 64};
++        const int preferred[] = {256, 128, 64, 32};
 +        for (int cells : preferred) {
 +            if (amx_Allot(provider, cells, &poolStart, &pool) == AMX_ERR_NONE) {
 +                poolCapacity = static_cast<size_t>(cells);
