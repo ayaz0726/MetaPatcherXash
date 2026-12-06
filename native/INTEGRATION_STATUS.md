@@ -1,17 +1,26 @@
 # Native integration status
 
-Status: NOT IMPLEMENTED.
+## Current stage: bundled Counter-Strike
 
-The Java/Kotlin shell cannot make Xash3D load AMXX by itself. This requires native integration in the engine/game loading path and ABI-compatible builds of Metamod, AMXX core, and modules.
+| Component | Status |
+| --- | --- |
+| Xash3D Android baseline | Previously built; the user reports Half-Life working on Redmi Pad 2 / Android 16 |
+| CS16Client build integration | Implemented in this branch: client, menu, ReGameDLL, YaPB and separated extras |
+| Same-APK game launch | Implemented for `cstrike`; APK build and on-device testing are separate validation gates |
+| Metamod Android port | Not implemented |
+| AMX Mod X 1.10.0.5488 Android port | Not implemented |
+| AMXX module and Pawn plugin execution | Not tested; requires the preceding ports |
 
-## Required proof-of-work milestones
+See [CS16_INTEGRATION.md](CS16_INTEGRATION.md) for the build pipeline and device test.
 
-1. Build the upstream Xash3D Android app for `arm64-v8a` without changing its engine behavior.
-2. Launch a legally supplied test game directory on a physical Android device.
-3. Add a minimal Metamod loader and verify its startup log.
-4. Build AMXX core for the same ABI and verify core initialization.
-5. Load one minimal Pawn plugin and verify a known log line in-game.
-6. Add modules individually (`fakemeta`, `engine`, `fun`, `hamsandwich`, etc.) and test their native dependencies/API compatibility.
-7. Only then expose install/repair/backup operations in the patcher UI.
+## Remaining milestones
 
-Do not copy desktop `.so`/`.dll` files into Android game directories. Do not overwrite user files without a verified backup and explicit confirmation.
+1. Build the combined APK and verify its native library architecture and contents.
+2. Launch Counter-Strike with the user's existing game data on the tablet.
+3. Create a local New Game session with and without YaPB; recheck Half-Life.
+4. Port and load a Metamod implementation compatible with the engine/game ABI.
+5. Build AMXX 1.10.0.5488 core for the selected Android ABIs and verify its initialization.
+6. Load a minimal Pawn plugin and verify a known console/log output.
+7. Port required modules individually and test their ABI dependencies.
+
+A successful APK build is not evidence that the AMXX port exists or works.
