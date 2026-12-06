@@ -100,8 +100,12 @@ class ViexaAddonsInstaller(private val activity: AppCompatActivity) {
     }
 
     private fun installArchive(archiveUri: Uri, root: File) {
-        val cstrike = File(root, "cstrike").canonicalFile
-        val valve = File(root, "valve").canonicalFile
+        val rootCanonical = root.canonicalFile
+        val cstrike = File(rootCanonical, "cstrike").canonicalFile
+        val valve = File(rootCanonical, "valve").canonicalFile
+        if (!cstrike.path.startsWith(rootCanonical.path + File.separator) ||
+            !valve.path.startsWith(rootCanonical.path + File.separator))
+            throw IOException("Oyun dizini oyun klasorunun disina yonleniyor.")
         if (!cstrike.isDirectory || !valve.isDirectory)
             throw IOException("Sectiginiz xash klasoru valve/ ve cstrike/ icermeli.")
 
@@ -143,11 +147,12 @@ class ViexaAddonsInstaller(private val activity: AppCompatActivity) {
                             zip.closeEntry()
                             continue
                         }
-                        if (relative.isEmpty() ||
-                            relative.split('/').any { it.isEmpty() || it == "." || it == ".." })
+                        val checkedRelative = if (entry.isDirectory) relative.removeSuffix("/") else relative
+                        if (checkedRelative.isEmpty() ||
+                            checkedRelative.split('/').any { it.isEmpty() || it == "." || it == ".." })
                             throw IOException("ZIP guvenli olmayan dosya yolu iceriyor.")
 
-                        val target = File(extracted, relative).canonicalFile
+                        val target = File(extracted, checkedRelative).canonicalFile
                         if (!target.path.startsWith(extracted.canonicalPath + File.separator))
                             throw IOException("ZIP yolu hedef klasorun disina cikiyor.")
                         if (entry.isDirectory) {
