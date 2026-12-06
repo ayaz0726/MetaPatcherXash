@@ -1,0 +1,209 @@
+diff --git a/android/app/build.gradle.kts b/android/app/build.gradle.kts
+index 119c66e..afb3867 100644
+--- a/android/app/build.gradle.kts
++++ b/android/app/build.gradle.kts
+@@ -15,7 +15,7 @@ extensions.configure<ApplicationExtension> {
+ 
+ 	defaultConfig {
+ 		applicationId = "su.xash.engine"
+-		versionName = "0.21-" + getGitHash()
++		versionName = "0.21-trueng-cs16-" + getGitHash()
+ 		versionCode = getBuildNum()
+ 		minSdk = 21
+ 		targetSdk = 35
+@@ -121,7 +121,7 @@ extensions.configure<ApplicationExtension> {
+ 		register("continuous") {
+ 			initWith(getByName("release"))
+ 			applicationIdSuffix = ".test"
+-			buildConfigField("boolean", "ENABLE_AUTO_UPDATE", "true")
++			buildConfigField("boolean", "ENABLE_AUTO_UPDATE", "false")
+ 			signingConfig = signingConfigs.getByName("androidDebugKey")
+ 		}
+ 	}
+diff --git a/android/app/src/main/java/su/xash/engine/model/BundledCS16.kt b/android/app/src/main/java/su/xash/engine/model/BundledCS16.kt
+new file mode 100644
+index 0000000..e9b5f81
+--- /dev/null
++++ b/android/app/src/main/java/su/xash/engine/model/BundledCS16.kt
+@@ -0,0 +1,81 @@
++package su.xash.engine.model
++
++import android.content.Context
++import android.util.AtomicFile
++import android.util.Log
++import android.widget.Toast
++import kotlinx.coroutines.CancellationException
++import kotlinx.coroutines.CoroutineScope
++import kotlinx.coroutines.Dispatchers
++import kotlinx.coroutines.SupervisorJob
++import kotlinx.coroutines.launch
++import kotlinx.coroutines.withContext
++import java.io.File
++import java.io.IOException
++import java.util.concurrent.atomic.AtomicBoolean
++
++internal object BundledCS16 {
++	const val EXTRAS_ENV = "XASH3D_BUNDLED_GAME_EXTRAS"
++	private const val EXTRAS_ASSET = "trueng/cs16-extras.pk3"
++	private const val CLIENT_PREFIX = "libtrueng_csclient"
++	private const val TAG = "BundledCS16"
++	private val launchInProgress = AtomicBoolean(false)
++
++	fun isAvailable(ctx: Context): Boolean {
++		// Android selects this directory for the ABI of this application process.
++		val directory = File(ctx.applicationInfo.nativeLibraryDir)
++		val client = directory.list()?.singleOrNull {
++			it.startsWith("${CLIENT_PREFIX}_android_") && it.endsWith(".so")
++		} ?: return false
++		val suffix = client.removePrefix(CLIENT_PREFIX)
++		return arrayOf(CLIENT_PREFIX, "libtrueng_csmenu", "libcs", "libyapb").all {
++			val library = File(directory, it + suffix)
++			library.isFile && library.length() > 0
++		}
++	}
++
++	fun launch(ctx: Context, launchWithExtras: (File) -> Unit) {
++		// Prevent a second tap from copying or launching the same game concurrently.
++		if (!launchInProgress.compareAndSet(false, true)) return
++		val application = ctx.applicationContext
++		CoroutineScope(Dispatchers.Main + SupervisorJob()).launch {
++			try {
++				val extras = withContext(Dispatchers.IO) { copyExtras(application) }
++				launchWithExtras(extras)
++			} catch (e: CancellationException) {
++				throw e
++			} catch (e: Exception) {
++				Log.e(TAG, "Unable to launch bundled Counter-Strike", e)
++				Toast.makeText(
++					application,
++					"Could not prepare Counter-Strike. Check free storage and reinstall this APK if the problem continues.",
++					Toast.LENGTH_LONG
++				).show()
++			} finally {
++				launchInProgress.set(false)
++			}
++		}
++	}
++
++	private fun copyExtras(ctx: Context): File {
++		val directory = File(ctx.filesDir, "trueng")
++		if (!directory.isDirectory && !directory.mkdirs()) {
++			throw IOException("Cannot create the Counter-Strike data directory")
++		}
++		val archive = File(directory, "cs16-extras.pk3")
++		val atomic = AtomicFile(archive)
++		val output = atomic.startWrite()
++		try {
++			// Copy each launch so an APK update cannot reuse an older extras archive.
++			ctx.assets.open(EXTRAS_ASSET).use { input -> input.copyTo(output) }
++			atomic.finishWrite(output)
++		} catch (e: Throwable) {
++			atomic.failWrite(output)
++			throw e
++		}
++		if (!archive.isFile || archive.length() == 0L) {
++			throw IOException("The bundled Counter-Strike archive is empty")
++		}
++		return archive
++	}
++}
+diff --git a/android/app/src/main/java/su/xash/engine/model/Game.kt b/android/app/src/main/java/su/xash/engine/model/Game.kt
+index 79039cb..d6a0d11 100644
+--- a/android/app/src/main/java/su/xash/engine/model/Game.kt
++++ b/android/app/src/main/java/su/xash/engine/model/Game.kt
+@@ -83,6 +83,7 @@ class Game(val ctx: Context, val basedir: File, val gameInfoFile: File, previous
+ 
+ 	fun startEngine(ctx: Context) {
+ 		val packageNames = getPackageNamesForGameDir(basedir.name)
++		val bundledCS16 = basedir.name.equals("cstrike", ignoreCase = true) && BundledCS16.isAvailable(ctx)
+ 		var externalGame = false
+ 		var commandLineArgs = ""
+ 
+@@ -95,13 +96,32 @@ class Game(val ctx: Context, val basedir: File, val gameInfoFile: File, previous
+ 			} else if (packageNames.contains("su.xash.cs16client")) {
+ 				if (pref.getBoolean("enable_yapb_bots", true)) {
+ 					commandLineArgs += "-dll @yapb "
++				} else if (bundledCS16) {
++					commandLineArgs += "-dll @cs "
+ 				}
+-				externalGame = true
++				if (bundledCS16) {
++					commandLineArgs += "-clientlib @trueng_csclient -menulib @trueng_csmenu "
++				}
++				externalGame = !bundledCS16
+ 			}
+ 		}
+ 
+ 		commandLineArgs += pref.getString("arguments", "-console -log") ?: ""
+ 
++		if (bundledCS16) {
++			val args = commandLineArgs
++			BundledCS16.launch(ctx) { extras ->
++				launchEngine(
++					ctx,
++					args,
++					packageName = ctx.packageName,
++					gameLibDir = ctx.applicationInfo.nativeLibraryDir,
++					environment = arrayOf(BundledCS16.EXTRAS_ENV, extras.absolutePath)
++				)
++			}
++			return
++		}
++
+ 		if (externalGame && packageNames != null) {
+ 			var packageName: String? = null
+ 			var gameLibDir: String? = null
+@@ -189,7 +209,8 @@ class Game(val ctx: Context, val basedir: File, val gameInfoFile: File, previous
+ 		ctx: Context,
+ 		commandLineArgs: String,
+ 		packageName: String? = null,
+-		gameLibDir: String? = null
++		gameLibDir: String? = null,
++		environment: Array<String>? = null
+ 	) {
+ 		ctx.startActivity(Intent(ctx, XashActivity::class.java).apply {
+ 			flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK
+@@ -201,6 +222,7 @@ class Game(val ctx: Context, val basedir: File, val gameInfoFile: File, previous
+ 
+ 			if (gameLibDir != null) putExtra("gamelibdir", gameLibDir)
+ 			if (packageName != null) putExtra("package", packageName)
++			if (environment != null) putExtra("env", environment)
+ 		})
+ 	}
+ 
+diff --git a/android/app/src/main/res/values/strings.xml b/android/app/src/main/res/values/strings.xml
+index 923dcae..f0747a5 100644
+--- a/android/app/src/main/res/values/strings.xml
++++ b/android/app/src/main/res/values/strings.xml
+@@ -1,6 +1,6 @@
+ <?xml version="1.0" encoding="utf-8"?>
+ <resources>
+-	<string name="app_name" translatable="false">Xash3D FWGS</string>
++	<string name="app_name" translatable="false">Trueng Xash3D</string>
+ 	<string name="library">Library</string>
+ 	<string name="dedicated_server">Dedicated</string>
+ 	<string name="app_settings">Settings</string>
+diff --git a/filesystem/searchpath.c b/filesystem/searchpath.c
+index 260dae5..8ab9324 100644
+--- a/filesystem/searchpath.c
++++ b/filesystem/searchpath.c
+@@ -215,7 +215,19 @@ void FS_AddGameDirectory( const char *dir, uint flags )
+ 	// launcher assets must be mounted on top of engine assets, even if launcher runs base game
+ 	FS_AddArchive_Fullpath( &g_android_archive, dir, flags & ~FS_GAMEDIR_PATH );
+ 	if( FBitSet( flags, FS_GAMEDIR_PATH ))
++	{
+ 		FS_AddArchive_Fullpath( &g_android_archive, dir, flags );
++
++		// A game bundled in the engine APK has no separate launcher asset manager.
++		// Mount its extras above engine assets, but below loose game files.
++		if( !FBitSet( flags, FS_STATIC_PATH | FS_CUSTOM_PATH ) &&
++			!Q_stricmp( FS_Gamedir(), "cstrike" ))
++		{
++			const char *extras = getenv( "XASH3D_BUNDLED_GAME_EXTRAS" );
++			if( !COM_StringEmptyOrNULL( extras ))
++				FS_MountArchive_Fullpath( extras, FS_NOWRITE_PATH | FS_CUSTOM_PATH );
++		}
++	}
+ #endif
+ 
+ 	// add the directory to the search path

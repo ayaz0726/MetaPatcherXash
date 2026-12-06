@@ -4,13 +4,15 @@ on:
   workflow_dispatch:
   push:
     branches: [ main, master ]
+  pull_request:
+    branches: [ main, master ]
 
 permissions:
   contents: read
 
 jobs:
   build-xash3d:
-    name: Build Xash3D Android APK
+    name: Build Trueng Xash3D and CS16Client APK
     runs-on: ubuntu-latest
     timeout-minutes: 120
 
@@ -26,17 +28,26 @@ jobs:
         with:
           submodules: recursive
 
+      - name: Apply the bundled CS16Client launcher changes
+        run: python3 scripts/trueng/prepare_engine.py
+
       - name: Install Xash3D Android dependencies
         working-directory: native/xash3d
         run: |
           export GITHUB_WORKSPACE="$PWD"
           bash scripts/gha/deps_android.sh
 
+      - name: Build CS16Client for the engine APK
+        run: bash scripts/trueng/build_cs16_android.sh
+
       - name: Build Xash3D Android APK
         working-directory: native/xash3d
         run: |
           export GITHUB_WORKSPACE="$PWD"
           bash scripts/gha/build_android.sh
+
+      - name: Verify bundled game libraries and extras
+        run: python3 scripts/trueng/verify_apk.py native/xash3d/artifacts/xash3d-fwgs-android.apk
 
       - name: Upload Xash3D APK
         uses: actions/upload-artifact@v7
