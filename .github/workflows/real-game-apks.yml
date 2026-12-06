@@ -1,0 +1,93 @@
+name: Build REAL FWGS and CS16Client APKs
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main, master ]
+    paths:
+      - '.github/workflows/real-game-apks.yml'
+      - 'native/xash3d'
+      - '.gitmodules'
+
+permissions:
+  contents: read
+
+jobs:
+  xash3d-fwgs:
+    name: Real Xash3D FWGS game engine APK
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    env:
+      SDL_VERSION: 2.32.10
+      FFMPEG_VERSION: '9.0'
+      GH_CPU_OS: android
+      GH_CPU_ARCH: multiarch
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - name: Set up engine Android dependencies
+        working-directory: native/xash3d
+        run: |
+          export GITHUB_WORKSPACE="$PWD"
+          bash scripts/gha/deps_android.sh
+      - name: Compile Xash3D engine APK
+        working-directory: native/xash3d
+        run: |
+          export GITHUB_WORKSPACE="$PWD"
+          bash scripts/gha/build_android.sh
+      - name: Verify APK exists and contains engine
+        run: |
+          test -s native/xash3d/artifacts/xash3d-fwgs-android.apk
+          unzip -l native/xash3d/artifacts/xash3d-fwgs-android.apk | grep -q 'lib/arm64-v8a/libxash.so'
+      - name: Upload real FWGS engine APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: Trueng-Xash3D-FWGS-real-engine-apk
+          path: native/xash3d/artifacts/xash3d-fwgs-android.apk
+          if-no-files-found: error
+          retention-days: 14
+
+  cs16client:
+    name: Real CS16Client game APK
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v4
+      - name: Install Android build dependencies
+        run: |
+          sdkmanager --install 'platforms;android-36' 'build-tools;36.0.0' 'ndk;28.2.13676358' 'cmake;3.22.1'
+      - name: Clone CS16Client and submodules
+        run: git clone --recurse-submodules --depth 1 https://github.com/FWGS/cs16-client native/cs16-client
+      - name: Brand client (without changing Android package compatibility)
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path('native/cs16-client/android/app/src/main/res/values/strings.xml')
+          old = p.read_text(encoding='utf-8')
+          assert '<string name="app_name">CS16Client</string>' in old
+          p.write_text(old.replace('<string name="app_name">CS16Client</string>', '<string name="app_name">Trueng CS16Client</string>'), encoding='utf-8')
+          PY
+      - name: Compile CS16Client Android APK
+        working-directory: native/cs16-client/android
+        run: |
+          chmod +x ./gradlew
+          ./gradlew --no-daemon --stacktrace :app:assembleGitDebug
+      - name: Verify APK exists and contains native CS library
+        run: |
+          test -s native/cs16-client/android/app/build/outputs/apk/git/debug/app-git-debug.apk
+          unzip -l native/cs16-client/android/app/build/outputs/apk/git/debug/app-git-debug.apk | grep -q 'lib/arm64-v8a/libcs_android_arm64.so'
+      - name: Upload real CS16Client APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: Trueng-CS16Client-real-game-apk
+          path: native/cs16-client/android/app/build/outputs/apk/git/debug/app-git-debug.apk
+          if-no-files-found: error
+          retention-days: 14
