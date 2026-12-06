@@ -1,0 +1,3 @@
+[submodule "native/xash3d"]
+	path = native/xash3d
+	url = https://github.com/FWGS/xash3d-fwgs

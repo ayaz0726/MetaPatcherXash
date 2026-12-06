@@ -1,0 +1,47 @@
+name: Build Xash3D Android Engine
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main, master ]
+
+permissions:
+  contents: read
+
+jobs:
+  build-xash3d:
+    name: Build Xash3D Android APK
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+
+    env:
+      SDL_VERSION: 2.32.10
+      FFMPEG_VERSION: '9.0'
+      GH_CPU_OS: android
+      GH_CPU_ARCH: multiarch
+
+    steps:
+      - name: Checkout Trueng project and submodules
+        uses: actions/checkout@v6
+        with:
+          submodules: recursive
+
+      - name: Install Xash3D Android dependencies
+        working-directory: native/xash3d
+        run: |
+          export GITHUB_WORKSPACE="$PWD"
+          bash scripts/gha/deps_android.sh
+
+      - name: Build Xash3D Android APK
+        working-directory: native/xash3d
+        run: |
+          export GITHUB_WORKSPACE="$PWD"
+          bash scripts/gha/build_android.sh
+
+      - name: Upload Xash3D APK
+        uses: actions/upload-artifact@v7
+        with:
+          name: Trueng-Xash3D-Android
+          path: native/xash3d/artifacts/*
+          if-no-files-found: error
+          retention-days: 14
