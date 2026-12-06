@@ -4,8 +4,8 @@
 The repository creates two **prototype launcher shells**, not playable engine builds.
 Do not present either APK as a fully integrated Xash3D / CS16Client game.
 
-- FWGS flavor: com.trueng.xashfwgs, APK app-fwgs-debug.apk
-- CS16Client flavor: com.trueng.cs16client, APK app-cs16client-debug.apk
+- FWGS flavor: com.viexa.xashfwgs, APK app-fwgs-debug.apk
+- CS16Client flavor: com.viexa.cs16client, APK app-cs16client-debug.apk
 - Both currently use the same prototype Activity and are separate installable packages.
 
 ## Working cs16metaX installation reference
