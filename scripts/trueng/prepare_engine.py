@@ -31,6 +31,8 @@ def main() -> int:
         sys.exit("CS16Client sources are missing. Initialize native/cs16-client first.")
     if not (ROOT / "native/metamod/CMakeLists.txt").is_file():
         sys.exit("Metamod sources are missing. Initialize native/metamod first.")
+    if not (ROOT / "native/amxmodx/product.version").is_file():
+        sys.exit("AMXX sources are missing. Initialize native/amxmodx first.")
 
     check = git("apply", "--check", str(PATCH))
     if check.returncode:

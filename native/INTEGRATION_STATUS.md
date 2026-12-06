@@ -1,33 +1,36 @@
 # Native integration status
 
-## Current stage: Metamod Android test APK
+## Current stage: AMXX 1.10.0.5488 core test APK
 
 | Component | Status |
 | --- | --- |
-| Xash3D Android baseline | Previously built; the user reports Half-Life working on Redmi Pad 2 / Android 16 |
-| CS16Client build integration | Client, menu, ReGameDLL, YaPB and separated extras are bundled in the engine APK |
-| Same-APK game launch | The user confirmed Counter-Strike working in the previous combined APK on Redmi Pad 2 / Android 16 |
-| Metamod Android integration | Implemented against pinned Metamod-FWGS; builds passed for `armeabi-v7a`, `arm64-v8a` and `x86` |
-| Native binary and ABI checks | ELF architecture, exports, dependencies and ARM64 LOAD alignment checked; shared structure sizes, alignments and member offsets compared across the engine, Metamod and ReGameDLL for all three ABIs |
-| Metamod APK CI | Workflow and package checks updated; inspect the latest commit's Actions run and PR validation record for its result |
-| Metamod Android runtime | Pending: real GameDLL load, optional YaPB plugin status and a local New Game/map test on the tablet |
-| AMX Mod X 1.10.0.5488 Android port | Not implemented |
-| AMXX module and Pawn plugin execution | Not tested; requires the preceding ports |
+| Xash3D / CS16Client baseline | The user confirmed Counter-Strike opening in the combined APK on Redmi Pad 2 / Android 16; Half-Life had also worked |
+| Metamod milestone | Bundled loader and private configuration implemented; the user confirmed the Metamod version on the tablet |
+| AMXX source | Official **1.10.0.5488**, pinned to `844eebd471635c197f5f4fffb71c2ea0628310fd`, plus the tracked Android port |
+| AMXX Android core build | Built and linked for `armeabi-v7a`, `arm64-v8a` and `x86`; ELF, exports, dependencies and ARM64 LOAD alignment checked |
+| Standard Pawn bytecode | Ordinary 32-bit cells retained; the exact-source 5488 compiler produced both test plugins |
+| Portable interpreter | Actual patched VM exercised on a 64-bit host with standard compiler output, including execution and cleanup checks |
+| Core pointer handles | Typed 32-bit IDs, full-width host pointer transport and lifecycle cleanup implemented; focused host sanitizer tests passed |
+| Dynamic natives | Style 0 uses the portable dispatch path; style 1 is explicitly unsupported |
+| APK CI | Check the matching commit in the [live workflow results](https://github.com/ayaz0726/MetaPatcherXash/actions/workflows/xash3d-android.yml); artifact name is `Trueng-Xash3D-AMXX-5488` |
+| Android AMXX runtime | Device test remains: New Game, AMXX attach, both Pawn plugins, and a real `TRUENG_AMXX_SMOKE PASS` result |
+| User plugin import / external AMXX modules | Separate future work; the current package manages two core probes in private app storage |
+| Private HLDS memory detours | Disabled for every Android ABI, including x86; dependent features report that they are unavailable |
 
-See [CS16_INTEGRATION.md](CS16_INTEGRATION.md) for the combined build and
-[METAMOD_INTEGRATION.md](METAMOD_INTEGRATION.md) for the loader contract,
-completed native checks and device test. This milestone does not include AMXX.
+See [AMXX_INTEGRATION.md](AMXX_INTEGRATION.md) for the exact build, runtime
+contract, supported scope and tests. [CS16_INTEGRATION.md](CS16_INTEGRATION.md)
+and [METAMOD_INTEGRATION.md](METAMOD_INTEGRATION.md) describe the earlier layers.
 
 ## Remaining milestones
 
-1. Complete CI for the Metamod test APK and verify its native library architecture and contents.
-2. Install it on the tablet and open Counter-Strike using the existing game data.
-3. Create a local New Game session; inspect `trueng-metamod.log` in the selected game root for the Metamod version, real GameDLL and plugin status.
-4. Repeat with YaPB enabled and disabled; check actual bot behavior and recheck Half-Life.
-5. Port the fixed AMXX **1.10.0.5488** core to the selected Android ABIs and verify initialization.
-6. Load a minimal Pawn plugin, verify a known console/log output and check map reload behavior.
-7. Port required AMXX modules individually and test their ABI dependencies.
+1. Select a successful CI run for the exact test commit and install its APK.
+2. Start a local Counter-Strike map and inspect `trueng-amxx.log` in the selected game root.
+3. Confirm AMXX 1.10.0.5488 in `amxx version`, AMXX in `meta list`, and both probes in `amxx plugins`.
+4. Obtain `TRUENG_AMXX_SMOKE PASS` from the actual on-device checks; repeat with `trueng_amxx_test`, then across a map restart and an application restart.
+5. Recheck YaPB enabled/disabled and Half-Life after adding AMXX.
+6. Add a deliberate user plugin import/configuration flow and test additional core-only plugins.
+7. Port required native AMXX modules and engine-specific hooks individually, with their own ABI and runtime checks.
 
-The native checks establish build and binary-layout properties. Android loader,
-plugin and game behavior remain device-test results. A successful Metamod test
-does not establish AMXX or third-party Pawn plugin compatibility.
+A host interpreter or handle test does not run the GoldSrc/Android plugin
+lifecycle. A successful core probe establishes the operations it exercises;
+it does not establish compatibility for every existing Pawn plugin or module.

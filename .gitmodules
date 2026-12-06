@@ -7,3 +7,6 @@
 [submodule "native/metamod"]
 	path = native/metamod
 	url = https://github.com/FWGS/metamod-fwgs
+[submodule "native/amxmodx"]
+	path = native/amxmodx
+	url = https://github.com/alliedmodders/amxmodx

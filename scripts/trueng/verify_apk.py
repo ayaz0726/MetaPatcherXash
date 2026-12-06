@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check the combined game libraries and Metamod in a Trueng test APK."""
+"""Check the combined game, Metamod and AMXX libraries in a Trueng test APK."""
 
 import argparse
 import io
@@ -7,6 +7,7 @@ from pathlib import Path
 import struct
 import sys
 import zipfile
+import zlib
 
 
 ABIS = {
@@ -50,6 +51,7 @@ def verify(apk: Path, abis: list[str]) -> None:
                 f"libcs_android_{suffix}.so",
                 f"libyapb_android_{suffix}.so",
                 f"libmetamod_android_{suffix}.so",
+                f"libamxmodx_android_{suffix}.so",
             ]
             for library in required:
                 path = directory + library
@@ -64,7 +66,24 @@ def verify(apk: Path, abis: list[str]) -> None:
                 kind, actual_machine = struct.unpack_from("<HH", header, 16)
                 if kind != 3 or actual_machine != machine:
                     raise ValueError(f"Wrong native library type or architecture: {path}")
-            print(f"Verified Half-Life, Counter-Strike and Metamod libraries: {abi}")
+            print(f"Verified Half-Life, Counter-Strike, Metamod and AMXX libraries: {abi}")
+
+        for plugin in ("trueng_native_provider", "trueng_amxx_smoke"):
+            path = f"assets/trueng/amxx/plugins/{plugin}.amxx"
+            if path not in names:
+                raise ValueError(f"Missing AMXX test plugin: {path}")
+            data = archive.read(path)
+            if len(data) < 24 or data[:4] != b"XXMA" or data[7] != 4:
+                raise ValueError(f"AMXX test plugin must use ordinary 32-bit Pawn cells: {path}")
+            disk_size, image_size, memory_size, offset = struct.unpack_from("<IIII", data, 8)
+            payload = zlib.decompress(data[offset:offset + disk_size])
+            if len(payload) != image_size or memory_size < image_size:
+                raise ValueError(f"Invalid AMXX bytecode image: {path}")
+        for config in ("core.ini", "plugins.ini", "modules.ini", "amxx.cfg"):
+            path = f"assets/trueng/amxx/configs/{config}"
+            if path not in names or not archive.read(path):
+                raise ValueError(f"Missing managed AMXX configuration: {path}")
+        print("Verified two ordinary 32-bit Pawn test plugins and managed AMXX configuration")
 
         # A normal CS menu under this name could override Half-Life's menu lookup.
         for abi, (suffix, _, _) in ABIS.items():
@@ -83,7 +102,7 @@ def main() -> int:
     args = parser.parse_args()
     try:
         verify(args.apk, args.abis)
-    except (OSError, ValueError, zipfile.BadZipFile) as exc:
+    except (OSError, ValueError, zipfile.BadZipFile, zlib.error) as exc:
         print(f"APK validation failed: {exc}", file=sys.stderr)
         return 1
     return 0

@@ -5,11 +5,11 @@ Xash3D Android APK'sına ekler. Önceki birleşik APK'da CS 1.6'nın mevcut `val
 ve `cstrike` oyun dosyalarıyla Redmi Pad 2 / Android 16 üzerinde çalıştığı
 kullanıcı tarafından doğrulandı.
 
-Güncel aşama aynı APK'ya Metamod-FWGS eklenmesidir. Metamod'un native derleme
-kontrolleri tamamlandı; yeni APK'nın CI sonucu ve Android çalışma testi ayrı
-doğrulama aşamalarıdır. AMX Mod X **1.10.0.5488** henüz dahil değildir.
-[Metamod entegrasyonu](METAMOD_INTEGRATION.md) sunucu yükleme yolunu ve test
-kayıtlarını açıklar.
+Güncel aşama aynı APK'ya AMX Mod X **1.10.0.5488** çekirdeği ve iki standart
+32 bit Pawn test eklentisi eklenmesidir. Metamod sürümünün tablette görüldüğü
+kullanıcı tarafından doğrulandı. Yeni testin kapsamı ve cihaz adımları
+[AMXX entegrasyonunda](AMXX_INTEGRATION.md), sunucu yükleme yolu
+[Metamod entegrasyonunda](METAMOD_INTEGRATION.md) açıklanır.
 
 ## Derleme
 
@@ -25,11 +25,13 @@ değildir.
 4. `scripts/trueng/build_cs16_android.sh` ile CS16Client'i derler.
 5. `scripts/trueng/build_metamod_android.sh` ile kayıtlı Metamod kaynağına Android
    yamasını uygular ve Metamod'u aynı ABI'ler için derler.
-6. Xash3D'nin mevcut Gradle/Waf derlemesiyle tek APK oluşturur.
-7. `scripts/trueng/verify_apk.py` ile gerekli oyun ve Metamod kütüphanelerinin,
-   ELF mimarilerinin ve CS ek kaynak arşivinin APK'da bulunduğunu doğrular.
+6. `scripts/trueng/build_amxx_android.sh` ile AMXX çekirdeğini, host 5488
+   derleyicisiyle iki Pawn deneme eklentisini derler ve kaynakları hazırlar.
+7. Xash3D'nin mevcut Gradle/Waf derlemesiyle tek APK oluşturur.
+8. `scripts/trueng/verify_apk.py` ile oyun, Metamod ve AMXX kütüphanelerini,
+   ELF mimarilerini, CS arşivini ve standart 32 bit Pawn çıktısını doğrular.
 
-Başarılı iş akışının çıktısı: **Trueng-Xash3D-Metamod** artifact'i içindeki
+Başarılı iş akışının çıktısı: **Trueng-Xash3D-AMXX-5488** artifact'i içindeki
 `xash3d-fwgs-android.apk`.
 
 ### Yerel Linux derlemesi
@@ -41,16 +43,19 @@ kökünde:
 python3 scripts/trueng/prepare_engine.py
 bash scripts/trueng/build_cs16_android.sh
 bash scripts/trueng/build_metamod_android.sh
+bash scripts/trueng/build_amxx_android.sh
+bash scripts/trueng/build_amxx_compiler.sh
+python3 scripts/trueng/prepare_amxx_assets.py
 ```
 
 Ardından Xash3D'nin mevcut `scripts/gha/build_android.sh` betiği kendi kaynak
 dizininde ve `GITHUB_WORKSPACE` o dizini gösterecek şekilde çalıştırılır.
 
-Varsayılan mimariler `armeabi-v7a`, `arm64-v8a` ve `x86`; CS ve Metamod bileşenleri
+Varsayılan mimariler `armeabi-v7a`, `arm64-v8a` ve `x86`; CS, Metamod ve AMXX bileşenleri
 motorla aynı NDK 29.0.14206865 ve Android API 21 tabanıyla derlenir.
 `TRUENG_ABIS`, `TRUENG_JOBS`, `TRUENG_ANDROID_NDK` ve `TRUENG_CMAKE` değişkenleri
 yerel derlemeyi uyarlamak için kullanılabilir. APK'da motorun sunduğu her ABI
-için CS ve Metamod kütüphaneleri de bulunmalıdır.
+için CS, Metamod ve AMXX kütüphaneleri de bulunmalıdır.
 
 ## Nasıl çalışır?
 
@@ -70,8 +75,8 @@ Half-Life ve CS'nin istemci dosya adları çakıştığı için CS hedeflerinin 
 Oyun listesinden `cstrike` seçildiğinde başlatıcı bu dört kütüphaneyi kendi
 paketinde bulur ve `-clientlib @trueng_csclient -menulib @trueng_csmenu`
 parametrelerini kullanır. Güncel deneme sürümünde `-dll @metamod` seçilir;
-Metamod gerçek CS oyun sunucusunu yükler. YaPB bot ayarı açıksa YaPB, Metamod
-eklentisi olarak yüklenir. Metamod eksikse hazırlık aşaması açıklayıcı hata verir.
+Metamod gerçek CS oyun sunucusunu ve AMXX çekirdeğini yükler. YaPB bot ayarı
+açıksa YaPB de Metamod eklentisi olarak yüklenir. Metamod eksikse hazırlık aşaması açıklayıcı hata verir.
 Diğer oyunlar mevcut başlatma yolunu kullanır.
 
 CS ek kaynakları `assets/trueng/cs16-extras.pk3` içinde tutulur. Başlatıcı arşivi
@@ -82,7 +87,7 @@ uygulamanın özel dizinindedir; oyun verisi klasörlerine kurulum ayarı yazıl
 
 Paket kimliği ve mevcut debug imza yapılandırması korunur. CI'nın continuous
 derlemesi tablette **Trueng Xash3D (Test)** adıyla görünür; sürüm adı
-`0.21-trueng-metamod-12203a9` olur. Paket kimliği `su.xash.engine.test` kalır.
+`0.21-trueng-amxx5488-12203a9` olur. Paket kimliği `su.xash.engine.test` kalır.
 Standart FWGS güncelleyicisi bu özel derlemeyi tekrar standart motor APK'sıyla
 değiştirmemesi için kapalıdır.
 
@@ -92,14 +97,14 @@ Kaynak yaması, kayıtlı Xash3D sürümünün temiz kopyasına uygulanabilmelid
 `prepare_engine.py` farklı bir kaynak düzeninde sessizce dosya değiştirmek
 yerine açıklayıcı hata verir; tamamen uygulanmış yamayı da tanır.
 
-Önceki CS16 APK'sı için kullanıcıdan çalışma doğrulaması alındı. Yeni Metamod
+Önceki CS16 APK'sı için kullanıcıdan çalışma doğrulaması alındı. Yeni AMXX
 sürümünde kurulumdan sonra:
 
 1. Oyun klasörü olarak mevcut `xash` dizinini seç.
 2. **Counter-Strike 1.6** seç: ayrı CS16Client indirme isteği gelmemeli.
 3. Ana menüye gir ve **New Game** ile bir harita aç.
-4. `xash/trueng-metamod.log` içindeki Metamod sürümünü, gerçek GameDLL yolunu ve
-   eklenti listesini kontrol et. Seçilen oyun kökü farklıysa günlük o dizindedir.
+4. `xash/trueng-amxx.log` içindeki Metamod/AMXX sürümlerini, gerçek GameDLL
+   yolunu ve `TRUENG_AMXX_SMOKE PASS` kaydını kontrol et. Seçilen oyun kökü farklıysa günlük o dizindedir.
 5. YaPB açık ve kapalıyken yerel oyun oluşturmayı kontrol et; açıkken eklenti
    listesinde YaPB'nin `RUN` durumunu ve oyunda botların çalışmasını doğrula.
 6. Uygulamadan çıkıp Half-Life'ı aç; mevcut oyunun ve menüsünün çalıştığını doğrula.

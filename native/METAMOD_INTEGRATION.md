@@ -5,9 +5,10 @@ APK'sına Metamod-FWGS ekler. Amaç Redmi Pad 2 / Android 16 üzerinde Metamod'u
 gerçek CS oyun sunucusunu yüklemesini, YaPB'yi isteğe bağlı eklenti olarak
 çalıştırmasını ve **New Game** ile harita açılmasını doğrulamaktır.
 
-**AMX Mod X bu APK'ya dahil değildir.** Sonraki portun hedefi **1.10.0.5488**
-olarak sabittir. AMXX çekirdeği, modülleri ve `.amxx` eklenti çalıştırma testi ayrı
-aşamadır.
+Metamod sürümünün tablette görüldüğü kullanıcı tarafından doğrulandı. Güncel
+APK, bu katmanın üzerine **AMX Mod X 1.10.0.5488** çekirdeği ve iki standart
+32 bit Pawn test eklentisi ekler. AMXX cihaz testi ve kapsam sınırları
+[AMXX_INTEGRATION.md](AMXX_INTEGRATION.md) içinde açıklanır.
 
 ## Kaynak ve derleme
 
@@ -23,9 +24,9 @@ alt deposudur; kullanılan commit:
 Yama zaten uygulanmışsa yeniden kullanılabilir; uyuşmayan yerel değişiklikler
 sessizce silinmez.
 
-GitHub Actions sırası CS16Client → Metamod → Xash3D APK → APK içerik kontrolüdür.
+GitHub Actions sırası CS16Client → Metamod → AMXX → Xash3D APK → APK içerik kontrolüdür.
 Tam akış [CS16_INTEGRATION.md](CS16_INTEGRATION.md) içinde açıklanır. Başarılı
-iş akışı **Trueng-Xash3D-Metamod** artifact'ini üretir; APK adı
+iş akışı **Trueng-Xash3D-AMXX-5488** artifact'ini üretir; APK adı
 `xash3d-fwgs-android.apk` olarak kalır.
 
 Derleme NDK **29.0.14206865**, Android API **21** tabanı ve `c++_static` kullanır.
@@ -43,12 +44,12 @@ yerleştirilir:
 Oyun listesindeki paketlenmiş `cstrike` seçimi aşağıdaki seçeneklerle başlar:
 
 ```text
--dll @metamod -clientlib @trueng_csclient -menulib @trueng_csmenu -log trueng-metamod.log
+-dll @metamod -clientlib @trueng_csclient -menulib @trueng_csmenu -log trueng-amxx.log
 ```
 
 Bu seçenekler mevcut kullanıcı argümanlarından önce yer alır. Motor ilk eşleşen
 seçeneği kullandığı için Metamod yolu ve deneme günlüğünün adı korunur.
-Başlatıcı `-console` seçeneğini sağlar, `+meta version +meta list` komutlarını
+Başlatıcı `-console` seçeneğini sağlar, `+meta version +meta list +amxx version` komutlarını
 ekler; `-dev` seviyesini yükseltmez.
 
 `gamelibdir`, Android'in bu uygulama süreci için seçtiği `nativeLibraryDir`
@@ -59,7 +60,7 @@ yeniler:
 | Özel dosya | İçerik |
 | --- | --- |
 | `<filesDir>/trueng/metamod/config.ini` | `gamedll` ile bu kurulumun mutlak CS GameDLL yolu |
-| `<filesDir>/trueng/metamod/plugins.ini` | Bot ayarı açıksa bu kurulumun mutlak YaPB yolu; kapalıysa açıklama satırı |
+| `<filesDir>/trueng/metamod/plugins.ini` | Bu kurulumun mutlak AMXX yolu; bot ayarı açıksa ayrıca YaPB yolu |
 
 ARM64 için üretilen satırların biçimi şöyledir; `<nativeLibraryDir>` çalışma
 anında bulunan gerçek dizini temsil eder:
@@ -70,12 +71,12 @@ gamedll <nativeLibraryDir>/libcs_android_arm64.so
 ```
 
 ```ini
-; plugins.ini, YaPB açıkken
+; plugins.ini, AMXX ve YaPB açıkken
+linux <nativeLibraryDir>/libamxmodx_android_arm64.so
 linux <nativeLibraryDir>/libyapb_android_arm64.so
 ```
 
-Botlar kapalıyken `plugins.ini` boş dosya yerine bir yorum içerir; Metamod'un
-dosya kontrolü sıfır uzunluklu dosyayı eksik kabul eder. Bu deneme sürümündeki
+Botlar kapalıyken `plugins.ini` yalnızca AMXX kütüphanesini yükler. Bu deneme sürümündeki
 eklenti listesi başlatıcı tarafından yönetilir ve her açılışta yeniden üretilir.
 Kullanıcının `cstrike/addons` dosyaları değiştirilmez.
 
@@ -86,6 +87,7 @@ XashActivity aşağıdaki ortam değişkenlerini native başlangıçtan önce ak
 | `TRUENG_METAMOD_CONFIG` | Özel `config.ini` dosyasının mutlak yolu |
 | `TRUENG_METAMOD_PLUGINS` | Özel `plugins.ini` dosyasının mutlak yolu |
 | `XASH3D_BUNDLED_GAME_EXTRAS` | Mevcut CS ek kaynak arşivinin özel kopyası |
+| `TRUENG_AMXX_ROOT` | AMXX kaynaklarının hazırlandığı uygulamaya özel kök |
 
 Metamod yaması başlatıcı ayarlarını başlangıç komutlarından önce okur. Bu açık
 yollar eksikse hata verir; ortak oyun klasöründeki başka ayarlara sessizce
@@ -124,20 +126,20 @@ başlatma ve oyun testi tamamlanmalıdır.
 ## Günlük ve cihaz testi
 
 1. Başarılı CI çıktısından `xash3d-fwgs-android.apk` dosyasını kur. Uygulama adı
-   **Trueng Xash3D (Test)**, sürüm adı `0.21-trueng-metamod-12203a9` olmalıdır.
+   **Trueng Xash3D (Test)**, sürüm adı `0.21-trueng-amxx5488-12203a9` olmalıdır.
    Önceki Trueng continuous derlemesinin `su.xash.engine.test` paket kimliği ve
    debug imzası korunur.
 2. Mevcut oyun kökünü seç, **Counter-Strike 1.6**'yı aç ve **New Game** ile bir
    haritaya gir. Menünün görünmesine ek olarak oynanabilir harita açılışını kontrol et.
-3. Uygulamadan çıktıktan sonra seçili oyun kökündeki `trueng-metamod.log` dosyasını
-   incele. Oyun kökü `xash` ise yol `xash/trueng-metamod.log` olur.
+3. Uygulamadan çıktıktan sonra seçili oyun kökündeki `trueng-amxx.log` dosyasını
+   incele. Oyun kökü `xash` ise yol `xash/trueng-amxx.log` olur.
 4. YaPB açıkken eklenti listesinde YaPB için `RUN` durumunu ve haritada botların
    çalışmasını kontrol et. Botlar kapalıyken YaPB yüklenmemeli; yerel harita
    yine açılmalıdır.
 5. Her denemenin günlüğünü kaydet; uygulamayı yeniden başlatıp aynı testi tekrar
    et ve Half-Life'ın mevcut çalışmasını da kontrol et.
 
-Başlatıcı otomatik olarak `meta version` ve `meta list` çalıştırır. Kayıtlı
+Başlatıcı otomatik olarak `meta version`, `meta list` ve `amxx version` çalıştırır. Kayıtlı
 motor sürümünde `SV_InitGame`, bu başlangıç komutları yürütülmeden önce çağrılır.
 Native yükleyici ayrıca kendi başlangıç kontrol noktasında şu satırı, sürüm
 bilgisini, gerçek GameDLL yolunu ve eklenti tablosunu yazdırır:
@@ -149,7 +151,8 @@ bilgisini, gerçek GameDLL yolunu ve eklenti tablosunu yazdırır:
 Bu satır yükleyicinin o noktaya ulaştığını gösterir. Eklentilerin başarılı
 olduğunu veya bir haritanın açıldığını tek başına bildirmez; tabloda `fail` veya
 `badf` görülebilir. GameDLL satırında kurulu APK'nın `libcs_android_<arch>.so`
-yolu beklenir. YaPB kapalıyken boş eklenti listesi normaldir.
+yolu beklenir. Güncel AMXX sürümünde YaPB kapalıyken eklenti listesinde AMXX
+bulunmalı; YaPB bulunmamalıdır.
 
 Günlük normal yeni süreç başlangıcında `w+` moduyla yenilenir; motor içinden
 oyun değiştirildiğinde ekleme modu kullanılabilir. Sonuçları kaybetmemek için

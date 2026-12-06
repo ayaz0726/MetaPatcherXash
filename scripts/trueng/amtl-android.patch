@@ -1,0 +1,13 @@
+diff --git a/amtl/os/am-system-errors.h b/amtl/os/am-system-errors.h
+index 398f12a..c912ee4 100644
+--- a/amtl/os/am-system-errors.h
++++ b/amtl/os/am-system-errors.h
+@@ -55,7 +55,7 @@ FormatSystemErrorCode(int code, char* error, size_t maxlength)
+     SafeSprintf(error, maxlength, "error code %08x", code);
+     return;
+   }
+-#elif defined(KE_LINUX)
++#elif defined(KE_LINUX) && !defined(__ANDROID__)
+   const char* ptr = strerror_r(code, error, maxlength);
+   if (ptr != error)
+     ke::SafeSprintf(error, maxlength, "%s", ptr);

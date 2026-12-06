@@ -12,7 +12,7 @@ permissions:
 
 jobs:
   build-xash3d:
-    name: Build Trueng Xash3D, CS16Client and Metamod APK
+    name: Build Trueng Xash3D and AMXX 5488 test APK
     runs-on: ubuntu-latest
     timeout-minutes: 120
 
@@ -43,19 +43,35 @@ jobs:
       - name: Build Metamod for the engine APK
         run: bash scripts/trueng/build_metamod_android.sh
 
+      - name: Build AMXX 1.10.0.5488 for Android
+        run: bash scripts/trueng/build_amxx_android.sh
+
+      - name: Build the 5488 Pawn compiler and test plugins
+        run: |
+          bash scripts/trueng/build_amxx_compiler.sh
+          python3 scripts/trueng/prepare_amxx_assets.py
+
+      - name: Exercise the portable Pawn VM and handle lifecycle
+        env:
+          ASAN_OPTIONS: halt_on_error=1
+          UBSAN_OPTIONS: halt_on_error=1
+        run: |
+          python3 scripts/trueng/verify_amxx_vm.py --sanitize
+          bash scripts/trueng/test_pawn_handles.sh
+
       - name: Build Xash3D Android APK
         working-directory: native/xash3d
         run: |
           export GITHUB_WORKSPACE="$PWD"
           bash scripts/gha/build_android.sh
 
-      - name: Verify game libraries, Metamod and extras
+      - name: Verify game libraries, AMXX and 32-bit Pawn plugins
         run: python3 scripts/trueng/verify_apk.py native/xash3d/artifacts/xash3d-fwgs-android.apk
 
       - name: Upload Xash3D APK
         uses: actions/upload-artifact@v7
         with:
-          name: Trueng-Xash3D-Metamod
+          name: Trueng-Xash3D-AMXX-5488
           path: native/xash3d/artifacts/*
           if-no-files-found: error
           retention-days: 14

@@ -1,0 +1,2922 @@
+diff --git a/amxmodx/CForward.cpp b/amxmodx/CForward.cpp
+index 36ea332..cda3b0b 100755
+--- a/amxmodx/CForward.cpp
++++ b/amxmodx/CForward.cpp
+@@ -37,7 +37,7 @@ CForward::CForward(const char *name, ForwardExecType et, int numParams, const Fo
+ 	m_Name = name;
+ }
+ 
+-cell CForward::execute(cell *params, ForwardPreparedArray *preparedArrays)
++cell CForward::execute(ForwardValue *params, ForwardPreparedArray *preparedArrays)
+ {
+ 	cell realParams[FORWARD_MAX_PARAMS];
+ 	cell *physAddrs[FORWARD_MAX_PARAMS];
+@@ -244,7 +244,7 @@ void CSPForward::Set(const char *funcName, AMX *amx, int numParams, const Forwar
+ 	m_InExec = false;
+ }
+ 
+-cell CSPForward::execute(cell *params, ForwardPreparedArray *preparedArrays)
++cell CSPForward::execute(ForwardValue *params, ForwardPreparedArray *preparedArrays)
+ {
+ 	if (isFree)
+ 		return 0;
+@@ -490,7 +490,7 @@ bool CForwardMngr::isIdValid(int id) const
+ 	return (id >= 0) && ((id & 1) ? (static_cast<size_t>(id >> 1) < m_SPForwards.length()) : (static_cast<size_t>(id >> 1) < m_Forwards.length()));
+ }
+ 
+-cell CForwardMngr::executeForwards(int id, cell *params)
++cell CForwardMngr::executeForwards(int id, ForwardValue *params)
+ {
+ 	int retVal;
+ 	if (id & 1)
+@@ -738,7 +738,7 @@ cell executeForwards(int id, ...)
+ 	if (!g_forwards.isIdValid(id))
+ 		return -1;
+ 
+-	cell params[FORWARD_MAX_PARAMS];
++	ForwardValue params[FORWARD_MAX_PARAMS];
+ 	
+ 	int paramsNum = g_forwards.getParamsNum(id);
+ 	
+@@ -757,16 +757,20 @@ cell executeForwards(int id, ...)
+ 		}
+ 		else if(param_type == FP_FLOAT_BYREF)
+ 		{
+-			REAL *tmp = reinterpret_cast<REAL *>(va_arg(argptr, double*));
+-			params[i] = reinterpret_cast<cell>(tmp);
++			REAL *tmp = reinterpret_cast<REAL *>(va_arg(argptr, REAL*));
++			params[i] = reinterpret_cast<ForwardValue>(tmp);
+ 		}
+ 		else if(param_type == FP_CELL_BYREF)
+ 		{
+ 			cell *tmp = reinterpret_cast<cell *>(va_arg(argptr, cell*));
+-			params[i] = reinterpret_cast<cell>(tmp);
++			params[i] = reinterpret_cast<ForwardValue>(tmp);
++		}
++		else if (param_type == FP_STRING || param_type == FP_STRINGEX)
++		{
++			params[i] = reinterpret_cast<ForwardValue>(va_arg(argptr, const char *));
+ 		}
+ 		else
+-			params[i] = (cell)va_arg(argptr, cell);
++			params[i] = va_arg(argptr, cell);
+ 	}
+ 	
+ 	va_end(argptr);
+diff --git a/amxmodx/CForward.h b/amxmodx/CForward.h
+index 89596aa..e7dbb57 100755
+--- a/amxmodx/CForward.h
++++ b/amxmodx/CForward.h
+@@ -25,6 +25,10 @@
+ #define FORWARD_H
+ 
+ #include <stdarg.h>
++#include <cstdint>
++
++// Host arguments may carry pointers; only values pushed into Pawn are cells.
++using ForwardValue = intptr_t;
+ #include "sh_stack.h"
+ 
+ const int FORWARD_MAX_PARAMS = 32;
+@@ -90,7 +94,7 @@ public:
+ 	CForward(const char *name, ForwardExecType et, int numParams, const ForwardParam * paramTypes);
+ 	CForward() {}		// leaves everything unitialized'
+ 	
+-	cell execute(cell *params, ForwardPreparedArray *preparedArrays);
++	cell execute(ForwardValue *params, ForwardPreparedArray *preparedArrays);
+ 	
+ 	int getParamsNum() const
+ 	{
+@@ -138,7 +142,7 @@ public:
+ 	void Set(const char *funcName, AMX *amx, int numParams, const ForwardParam * paramTypes);
+ 	void Set(int func, AMX *amx, int numParams, const ForwardParam * paramTypes);
+ 
+-	cell execute(cell *params, ForwardPreparedArray *preparedArrays);
++	cell execute(ForwardValue *params, ForwardPreparedArray *preparedArrays);
+ 	
+ 	int getParamsNum() const
+ 	{
+@@ -196,7 +200,7 @@ public:
+ 	int isSameSPForward(int id1, int id2);
+ 	
+ 	// execute forward
+-	cell executeForwards(int id, cell *params);
++	cell executeForwards(int id, ForwardValue *params);
+ 	void clear();							// delete all forwards
+ 	
+ 	bool isIdValid(int id) const;			// check whether forward id is valid
+diff --git a/amxmodx/CPlugin.cpp b/amxmodx/CPlugin.cpp
+index c1fb593..b44290a 100755
+--- a/amxmodx/CPlugin.cpp
++++ b/amxmodx/CPlugin.cpp
+@@ -8,6 +8,8 @@
+ //     https://alliedmods.net/amxmodx-license
+ 
+ #include "amxmodx.h"
++#include "PawnHandles.h"
++#include "CvarManager.h"
+ #include "CPlugin.h"
+ #include "CForward.h"
+ #include "amx.h"
+@@ -343,6 +345,9 @@ CPluginMngr::CPlugin::CPlugin(int i, const char* p, const char* n, char* e, size
+ 
+ CPluginMngr::CPlugin::~CPlugin()
+ {
++	if (CvarManager::IsAlive())
++		g_CvarManager.OnPluginUnloaded(id);
++	g_PawnHandles.RemoveOwner(&amx);
+ 	unload_amxscript(&amx, &code);
+ }
+ 
+diff --git a/amxmodx/CoreConfig.cpp b/amxmodx/CoreConfig.cpp
+index 6014842..2e49ae1 100644
+--- a/amxmodx/CoreConfig.cpp
++++ b/amxmodx/CoreConfig.cpp
+@@ -11,6 +11,7 @@
+ #include "CoreConfig.h"
+ #include "CLibrarySys.h"
+ #include <amxmodx_version.h>
++#include <string>
+ 
+ CoreConfig CoreCfg;
+ 
+@@ -19,6 +20,45 @@ const char *AutoConfigDir  = "/plugins";
+ const char *MapConfigDir   = "/maps";
+ const char *CommandFormat  = "exec %s\n";
+ 
++// The Android launcher keeps managed configs in the application's private
++// directory, outside Xash's mounted game filesystem.
++static void QueueConfigFile(const char *path)
++{
++	const char *root = getenv("TRUENG_AMXX_ROOT");
++	const size_t rootLength = root ? strlen(root) : 0;
++	char command[PLATFORM_MAX_PATH + 16];
++	ke::SafeSprintf(command, sizeof(command), "exec \"%s\"\n", path);
++	if (rootLength && !strncmp(path, root, rootLength) && path[rootLength] == '/')
++	{
++		FILE *file = fopen(path, "rb");
++		if (!file)
++		{
++			AMXXLOG_Log("Cannot open private AMXX config: %s", path);
++			return;
++		}
++		char line[1024];
++		std::string pending;
++		while (fgets(line, sizeof(line), file))
++		{
++			pending += line;
++			if (!pending.empty() && pending.back() == '\n')
++			{
++				SERVER_COMMAND(const_cast<char *>(pending.c_str()));
++				pending.clear();
++			}
++		}
++		fclose(file);
++		if (!pending.empty())
++		{
++			pending += '\n';
++			SERVER_COMMAND(const_cast<char *>(pending.c_str()));
++		}
++		CoreCfg.CheckLegacyBufferedCommand(command);
++		return;
++	}
++	SERVER_COMMAND(command);
++}
++
+ CoreConfig::CoreConfig()
+ {
+ 	Clear();
+@@ -51,12 +91,8 @@ void CoreConfig::ExecuteMainConfig()
+ 	}
+ 
+ 	char path[PLATFORM_MAX_PATH];
+-	char command[PLATFORM_MAX_PATH + sizeof(CommandFormat)];
+-
+-	ke::SafeSprintf(path, sizeof(path), "%s/%s/%s", g_mod_name.chars(), get_localinfo("amxx_configsdir", "addons/amxmodx/configs"), MainConfigFile);
+-	ke::SafeSprintf(command, sizeof(command), CommandFormat, path);
+-
+-	SERVER_COMMAND(command);
++	build_pathname_r(path, sizeof(path), "%s/%s", get_localinfo("amxx_configsdir", "addons/amxmodx/configs"), MainConfigFile);
++	QueueConfigFile(path);
+ }
+ 
+ void CoreConfig::ExecuteAutoConfigs()
+@@ -140,11 +176,11 @@ bool CoreConfig::ExecuteAutoConfig(CPluginMngr::CPlugin *plugin, AutoConfig *con
+ 
+ 	if (config->folder.length())
+ 	{
+-		ke::SafeSprintf(file, sizeof(file), "%s/%s%s/%s/%s.cfg", g_mod_name.chars(), configsDir, AutoConfigDir, config->folder.chars(), config->autocfg.chars());
++		build_pathname_r(file, sizeof(file), "%s%s/%s/%s.cfg", configsDir, AutoConfigDir, config->folder.chars(), config->autocfg.chars());
+ 	}
+ 	else
+ 	{
+-		ke::SafeSprintf(file, sizeof(file), "%s/%s%s/%s.cfg", g_mod_name.chars(), configsDir, AutoConfigDir, config->autocfg.chars());
++		build_pathname_r(file, sizeof(file), "%s%s/%s.cfg", configsDir, AutoConfigDir, config->autocfg.chars());
+ 	}
+ 
+ 	bool file_exists = g_LibSys.IsPathFile(file);
+@@ -243,10 +279,7 @@ bool CoreConfig::ExecuteAutoConfig(CPluginMngr::CPlugin *plugin, AutoConfig *con
+ 
+ 	if (file_exists)
+ 	{
+-		char command[PLATFORM_MAX_PATH + sizeof(CommandFormat)];
+-		ke::SafeSprintf(command, sizeof(command), CommandFormat, file);
+-
+-		SERVER_COMMAND(command);
++		QueueConfigFile(file);
+ 	}
+ 
+ 	return can_create;
+@@ -258,7 +291,6 @@ void CoreConfig::ExecuteMapConfig()
+ 
+ 	char cfgPath[PLATFORM_MAX_PATH];
+ 	char mapName[PLATFORM_MAX_PATH];
+-	char command[PLATFORM_MAX_PATH + sizeof(CommandFormat)];
+ 
+ 	strncopy(mapName, STRING(gpGlobals->mapname), sizeof(mapName));
+ 
+@@ -266,22 +298,20 @@ void CoreConfig::ExecuteMapConfig()
+ 
+ 	if ((mapPrefix = strtok(mapName, "_")))
+ 	{
+-		ke::SafeSprintf(cfgPath, sizeof(cfgPath), "%s/%s%s/prefix_%s.cfg", g_mod_name.chars(), configsDir, MapConfigDir, mapPrefix);
++		build_pathname_r(cfgPath, sizeof(cfgPath), "%s%s/prefix_%s.cfg", configsDir, MapConfigDir, mapPrefix);
+ 
+ 		if (g_LibSys.IsPathFile(cfgPath))
+ 		{
+-			ke::SafeSprintf(command, sizeof(command), CommandFormat, cfgPath);
+-			SERVER_COMMAND(command);
++			QueueConfigFile(cfgPath);
+ 		}
+ 	}
+ 
+ 	strncopy(mapName, STRING(gpGlobals->mapname), sizeof(mapName));
+-	ke::SafeSprintf(cfgPath, sizeof(cfgPath), "%s/%s%s/%s.cfg", g_mod_name.chars(), configsDir, MapConfigDir, mapName);
++	build_pathname_r(cfgPath, sizeof(cfgPath), "%s%s/%s.cfg", configsDir, MapConfigDir, mapName);
+ 
+ 	if (g_LibSys.IsPathFile(cfgPath))
+ 	{
+-		ke::SafeSprintf(command, sizeof(command), CommandFormat, cfgPath);
+-		SERVER_COMMAND(command);
++		QueueConfigFile(cfgPath);
+ 	}
+ 
+ 	// Consider all configs be executed to the next frame.
+diff --git a/amxmodx/CvarManager.cpp b/amxmodx/CvarManager.cpp
+index 8795534..0afbd72 100644
+--- a/amxmodx/CvarManager.cpp
++++ b/amxmodx/CvarManager.cpp
+@@ -13,11 +13,12 @@
+ #include <auto-string.h>
+ #include <resdk/mod_rehlds_api.h>
+ 
++static bool s_CvarManagerAlive = false;
+ CvarManager g_CvarManager;
+ 
+ void (*Cvar_DirectSet_Actual)(struct cvar_s* var, const char *value) = nullptr;
+ 
+-#if defined(__linux__)
++#if defined(__linux__) && defined(__i386__)
+ void (*Cvar_DirectSet_RegParm_Actual)(struct cvar_s* var, const char *value) __attribute__((regparm(3))) = nullptr;
+ #else 
+ #define Cvar_DirectSet_RegParm_Actual Cvar_DirectSet_Actual
+@@ -103,13 +104,15 @@ void Cvar_DirectSet_Custom(struct cvar_s *var, const char *value, IRehldsHook_Cv
+ 
+ 			if (hook->forward->state == AutoForward::FSTATE_OK) // Our callback can be enable/disabled by natives.
+ 			{
+-				executeForwards(hook->forward->id, reinterpret_cast<cvar_t*>(var), oldValue.chars(), var->string);
++				cell handle = g_PawnHandles.FindOrCreate(var, PawnHandleKind::Cvar);
++				if (handle)
++					executeForwards(hook->forward->id, handle, oldValue.chars(), var->string);
+ 			}
+ 		}
+ 	}
+ }
+ 
+-#if defined(__linux__)
++#if defined(__linux__) && defined(__i386__)
+ void __attribute__((regparm(3))) Cvar_DirectSet_RegParm(struct cvar_s *var, const char *value)
+ {
+     Cvar_DirectSet_Custom(var, value, nullptr, true);
+@@ -129,13 +132,20 @@ void Cvar_DirectSet_RH(IRehldsHook_Cvar_DirectSet *chain, cvar_t *var, const cha
+ 
+ CvarManager::CvarManager() : m_AmxmodxCvars(0), m_HookDetour(nullptr), m_ReHookEnabled(false)
+ {
++	s_CvarManagerAlive = true;
+ }
+ 
+ CvarManager::~CvarManager()
+ {
++	s_CvarManagerAlive = false;
+ 	OnAmxxShutdown();
+ }
+ 
++bool CvarManager::IsAlive()
++{
++	return s_CvarManagerAlive;
++}
++
+ void CvarManager::CreateCvarHook(void)
+ {
+ 	// void PF_Cvar_DirectSet(struct cvar_s *var, const char *value) // = pfnCvar_DirectSet
+@@ -151,7 +161,7 @@ void CvarManager::CreateCvarHook(void)
+ 		{
+ 			// Disabled by default.
+ 
+-#if defined(__linux__)
++#if defined(__linux__) && defined(__i386__)
+ 			const char* raw = CommonConfig->GetKeyValue("RegParm");
+ 			bool useRegParm = raw ? (atoi(raw) != 0) : false; 
+ 			if(useRegParm)
+@@ -173,6 +183,11 @@ void CvarManager::CreateCvarHook(void)
+ 	}
+ }
+ 
++bool CvarManager::CanHook() const
++{
++	return RehldsHookchains || m_HookDetour;
++}
++
+ void CvarManager::EnableHook()
+ {
+ 	if (RehldsHookchains)
+@@ -212,6 +227,7 @@ void CvarManager::DestroyHook()
+ 	if (m_HookDetour)
+ 	{
+ 		m_HookDetour->Destroy();
++		m_HookDetour = nullptr;
+ 	}
+ }
+ 
+@@ -392,6 +408,12 @@ AutoForward* CvarManager::HookCvarChange(cvar_t* var, AMX* amx, cell param, cons
+ 
+ bool CvarManager::BindCvar(CvarInfo* info, CvarBind::CvarType type, AMX* amx, cell varofs, size_t varlen)
+ {
++	if (!CanHook())
++	{
++		LogError(amx, AMX_ERR_NATIVE, "Cvar binding requires an available engine cvar hook");
++		return false;
++	}
++
+ 	if (varofs > amx->hlw) // If variable address is not inside global area, we can't bind it.
+ 	{
+ 		LogError(amx, AMX_ERR_NATIVE, "Cvars can only be bound to global variables");
+@@ -636,6 +658,41 @@ void CvarManager::OnConsoleCommand()
+ 	}
+ }
+ 
++void CvarManager::OnPluginUnloaded(int pluginId)
++{
++	// A single plugin may be unloaded before the map-wide cleanup runs.
++	for (CvarsList::iterator cvar = m_Cvars.begin(); cvar != m_Cvars.end(); ++cvar)
++	{
++		CvarInfo *info = *cvar;
++		for (size_t i = info->binds.length(); i > 0; --i)
++		{
++			if (info->binds[i - 1]->pluginId == pluginId)
++			{
++				delete info->binds[i - 1];
++				info->binds.remove(i - 1);
++			}
++		}
++		for (size_t i = info->hooks.length(); i > 0; --i)
++		{
++			if (info->hooks[i - 1]->pluginId == pluginId)
++			{
++				delete info->hooks[i - 1];
++				info->hooks.remove(i - 1);
++			}
++		}
++		if (info->bound.minPluginId == pluginId)
++		{
++			info->bound.hasMin = false;
++			info->bound.minPluginId = -1;
++		}
++		if (info->bound.maxPluginId == pluginId)
++		{
++			info->bound.hasMax = false;
++			info->bound.maxPluginId = -1;
++		}
++	}
++}
++
+ void CvarManager::OnPluginUnloaded()
+ {
+ 	// Clear only plugin hooks list.
+@@ -674,6 +731,7 @@ void CvarManager::OnAmxxShutdown()
+ 	while (iter != m_Cvars.end())
+ 	{
+ 		CvarInfo* cvar = (*iter);
++		g_PawnHandles.RemovePointer(cvar->var, PawnHandleKind::Cvar);
+ 
+ 		for (size_t i = 0; i < cvar->binds.length(); ++i)
+ 		{
+diff --git a/amxmodx/CvarManager.h b/amxmodx/CvarManager.h
+index dabc0aa..1cdf4b0 100644
+--- a/amxmodx/CvarManager.h
++++ b/amxmodx/CvarManager.h
+@@ -15,6 +15,7 @@
+ #include <amtl/am-inlinelist.h>
+ #include <sm_namehashset.h>
+ #include "CGameConfigs.h"
++#include "PawnHandles.h"
+ 
+ class CDetour;
+ 
+@@ -38,6 +39,7 @@ struct AutoForward
+ 
+ 	~AutoForward()
+ 	{
++		g_PawnHandles.RemovePointer(this, PawnHandleKind::CvarHook);
+ 		unregisterSPForward(id);
+ 	}
+ 
+@@ -138,10 +140,12 @@ class CvarManager
+ 
+ 		CvarManager();
+ 		~CvarManager();
++		static bool IsAlive();
+ 
+ 	public:
+ 
+ 		void      CreateCvarHook();
++		bool      CanHook() const;
+ 		void      EnableHook();
+ 		void      DisableHook();
+ 		void      DestroyHook();
+@@ -161,6 +165,7 @@ class CvarManager
+ 
+ 		void      OnConsoleCommand();
+ 		void      OnPluginUnloaded();
++		void      OnPluginUnloaded(int pluginId);
+ 		void      OnAmxxShutdown();
+ 
+ 	private:
+diff --git a/amxmodx/PawnHandles.cpp b/amxmodx/PawnHandles.cpp
+new file mode 100644
+index 0000000..cc0a21b
+--- /dev/null
++++ b/amxmodx/PawnHandles.cpp
+@@ -0,0 +1,140 @@
++#include "PawnHandles.h"
++#include <climits>
++#include <vector>
++
++PawnHandleRegistry g_PawnHandles;
++
++cell PawnHandleRegistry::Create(void *pointer, PawnHandleKind kind, AMX *owner,
++	Destroy destroy, const void *lifetime)
++{
++	if (!pointer || next_ > INT32_MAX || clearing_)
++		return 0;
++
++	if (!state_)
++		state_ = new State;
++	cell handle = static_cast<cell>(next_++);
++	state_->entries.emplace(handle, Entry{pointer, kind, owner, destroy, lifetime});
++	return handle;
++}
++
++cell PawnHandleRegistry::FindOrCreate(void *pointer, PawnHandleKind kind,
++	AMX *owner, const void *lifetime)
++{
++	if (!pointer)
++		return 0;
++	if (!state_)
++		return Create(pointer, kind, owner, nullptr, lifetime);
++	for (const auto &entry : state_->entries)
++	{
++		const Entry &value = entry.second;
++		if (value.pointer == pointer && value.kind == kind && value.owner == owner
++			&& value.lifetime == lifetime && !value.destroy)
++			return entry.first;
++	}
++	return Create(pointer, kind, owner, nullptr, lifetime);
++}
++
++void *PawnHandleRegistry::Find(cell handle, PawnHandleKind kind, AMX *owner) const
++{
++	if (!state_)
++		return nullptr;
++	auto iter = state_->entries.find(handle);
++	if (iter == state_->entries.end() || iter->second.kind != kind
++		|| (owner && iter->second.owner != owner))
++		return nullptr;
++	return iter->second.pointer;
++}
++
++void PawnHandleRegistry::Erase(cell handle)
++{
++	if (!state_)
++		return;
++	auto iter = state_->entries.find(handle);
++	if (iter == state_->entries.end())
++		return;
++	Entry value = iter->second;
++	state_->entries.erase(iter);
++	// Remove the entry first: destructors may invalidate related handles.
++	if (value.destroy)
++		value.destroy(value.pointer);
++}
++
++bool PawnHandleRegistry::Remove(cell handle, PawnHandleKind kind, AMX *owner)
++{
++	if (!Find(handle, kind, owner))
++		return false;
++	Erase(handle);
++	return true;
++}
++
++void PawnHandleRegistry::RemoveOwner(AMX *owner)
++{
++	if (!owner || !state_)
++		return;
++	std::vector<cell> handles;
++	for (const auto &entry : state_->entries)
++		if (entry.second.owner == owner)
++			handles.push_back(entry.first);
++	for (cell handle : handles)
++		Erase(handle);
++}
++
++void PawnHandleRegistry::RemoveOwnerKind(AMX *owner, PawnHandleKind kind)
++{
++	if (!state_)
++		return;
++	std::vector<cell> handles;
++	for (const auto &entry : state_->entries)
++		if (entry.second.owner == owner && entry.second.kind == kind)
++			handles.push_back(entry.first);
++	for (cell handle : handles)
++		Erase(handle);
++}
++
++void PawnHandleRegistry::RemoveKind(PawnHandleKind kind)
++{
++	if (!state_)
++		return;
++	std::vector<cell> handles;
++	for (const auto &entry : state_->entries)
++		if (entry.second.kind == kind)
++			handles.push_back(entry.first);
++	for (cell handle : handles)
++		Erase(handle);
++}
++
++void PawnHandleRegistry::RemovePointer(const void *pointer, PawnHandleKind kind)
++{
++	if (!state_)
++		return;
++	std::vector<cell> handles;
++	for (const auto &entry : state_->entries)
++		if (entry.second.pointer == pointer && entry.second.kind == kind)
++			handles.push_back(entry.first);
++	for (cell handle : handles)
++		Erase(handle);
++}
++
++void PawnHandleRegistry::RemoveLifetime(const void *lifetime)
++{
++	if (!lifetime || !state_)
++		return;
++	std::vector<cell> handles;
++	for (const auto &entry : state_->entries)
++		if (entry.second.lifetime == lifetime)
++			handles.push_back(entry.first);
++	for (cell handle : handles)
++		Erase(handle);
++}
++
++void PawnHandleRegistry::Clear()
++{
++	if (!state_ || clearing_)
++		return;
++	clearing_ = true;
++	while (!state_->entries.empty())
++		Erase(state_->entries.begin()->first);
++	delete state_;
++	state_ = nullptr;
++	clearing_ = false;
++}
+diff --git a/amxmodx/PawnHandles.h b/amxmodx/PawnHandles.h
+new file mode 100644
+index 0000000..09b3793
+--- /dev/null
++++ b/amxmodx/PawnHandles.h
+@@ -0,0 +1,70 @@
++// Opaque Pawn handles keep host pointers out of 32-bit AMX cells.
++#ifndef AMXX_PAWN_HANDLES_H
++#define AMXX_PAWN_HANDLES_H
++
++#include <cstddef>
++#include <cstdint>
++#include "amx.h"
++#include <unordered_map>
++
++enum class PawnHandleKind
++{
++	File,
++	Directory,
++	Cvar,
++	CvarHook,
++	ArrayString,
++	DebugTrace,
++};
++
++class PawnHandleRegistry
++{
++public:
++	using Destroy = void (*)(void *);
++	PawnHandleRegistry() = default;
++	PawnHandleRegistry(const PawnHandleRegistry &) = delete;
++	PawnHandleRegistry &operator=(const PawnHandleRegistry &) = delete;
++	// No global destructor: other global managers invalidate handles during
++	// their own destruction. Explicit map/detach Clear() releases the state;
++	// later cleanup calls remain valid and do not allocate it again.
++
++	// Ownership is for cleanup. Pass owner to Find/Remove when access must also
++	// be restricted to that AMX (for example, a temporary debugger trace).
++	cell Create(void *pointer, PawnHandleKind kind, AMX *owner = nullptr,
++		Destroy destroy = nullptr, const void *lifetime = nullptr);
++	cell FindOrCreate(void *pointer, PawnHandleKind kind, AMX *owner = nullptr,
++		const void *lifetime = nullptr);
++	void *Find(cell handle, PawnHandleKind kind, AMX *owner = nullptr) const;
++	bool Remove(cell handle, PawnHandleKind kind, AMX *owner = nullptr);
++	void RemoveOwner(AMX *owner);
++	void RemoveOwnerKind(AMX *owner, PawnHandleKind kind);
++	void RemoveKind(PawnHandleKind kind);
++	void RemovePointer(const void *pointer, PawnHandleKind kind);
++	void RemoveLifetime(const void *lifetime);
++	void Clear();
++
++private:
++	struct Entry
++	{
++		void *pointer;
++		PawnHandleKind kind;
++		AMX *owner;
++		Destroy destroy;
++		const void *lifetime;
++	};
++
++	void Erase(cell handle);
++	struct State
++	{
++		std::unordered_map<cell, Entry> entries;
++	};
++	State *state_ = nullptr;
++	bool clearing_ = false;
++	// Never recycle a number, including across map clears. A stale cell must
++	// not become a valid handle for a newly allocated resource.
++	uint32_t next_ = 1;
++};
++
++extern PawnHandleRegistry g_PawnHandles;
++
++#endif
+diff --git a/amxmodx/amx.cpp b/amxmodx/amx.cpp
+index 93f38b6..9d14ae9 100755
+--- a/amxmodx/amx.cpp
++++ b/amxmodx/amx.cpp
+@@ -442,18 +442,26 @@ int AMXAPI amx_Callback(AMX *amx, cell index, cell *result, cell *params)
+     f=(AMX_NATIVETABLE)[-(index+1)];
+   } else {
+ #endif
+-    assert(index>=0 && index<(cell)NUMENTRIES(hdr,natives,libraries));
++    if (index<0 || index>=(cell)NUMENTRIES(hdr,natives,libraries))
++      return AMX_ERR_INDEX;
+     func=GETENTRY(hdr,natives,index);
++#if AMX_PORTABLE_C
++    if (!amx->native_bindings || index>=amx->native_binding_count)
++      return AMX_ERR_NOTFOUND;
++    f=amx->native_bindings[index];
++#else
+     f=(AMX_NATIVE)func->address;
++#endif
+ #if defined AMX_NATIVETABLE
+   } /* if */
+ #endif
+-  assert(f!=NULL);
++  if (f==NULL)
++    return AMX_ERR_NOTFOUND;
+ 
+   /* As of AMX Mod X 1.56, we don't patch sysreq.c to sysreq.d anymore.
+    * Otherwise, we'd have no way of knowing the last native to be used.
+    */
+-  amx->usertags[UT_NATIVE] = (void *)index;
++  amx->usertags[UT_NATIVE] = (void *)(intptr_t)index;
+ 
+   /* Note:
+    *   params[0] == number of bytes for the additional parameters passed to the native function
+@@ -491,7 +499,7 @@ int AMXAPI amx_Callback(AMX *amx, cell index, cell *result, cell *params)
+   extern "C" int AMXAPI asm_runJIT(void *sourceAMXbase, void *jumparray, void *compiledAMXbase);
+ #endif
+ 
+-#if PAWN_CELL_SIZE==16
++#if PAWN_CELL_SIZE==16 || AMX_PORTABLE_C
+   #define JUMPABS(base,ip)      ((cell *)((base) + *(ip)))
+   #define RELOC_ABS(base, off)
+   #define RELOC_VALUE(base, v)
+@@ -513,7 +521,7 @@ static int amx_BrowseRelocate(AMX *amx)
+   long codesize;
+   OPCODE op;
+   BROWSEHOOK hook = NULL;
+-  #if defined __GNUC__ || defined ASM32 || defined JIT
++  #if !AMX_PORTABLE_C && (defined __GNUC__ || defined ASM32 || defined JIT)
+     cell *opcode_list;
+   #endif
+   #if defined JIT
+@@ -541,7 +549,7 @@ static int amx_BrowseRelocate(AMX *amx)
+   assert(OP_SYMBOL==126);
+ 
+   amx->sysreq_d=0;      /* preset */
+-  #if (defined __GNUC__ || defined ASM32 || defined JIT) 
++  #if !AMX_PORTABLE_C && (defined __GNUC__ || defined ASM32 || defined JIT)
+     amx_Exec(amx, (cell*)(void*)&opcode_list, 0);
+     /* to use direct system requests, a function pointer must fit in a cell;
+      * because the native function's address will be stored as the parameter
+@@ -555,9 +563,11 @@ static int amx_BrowseRelocate(AMX *amx)
+      * to use direct system requests, a function pointer must fit in a cell;
+      * see the comment above
+      */
++#if !AMX_PORTABLE_C
+     if (sizeof(AMX_NATIVE)<=sizeof(cell))
+       amx->sysreq_d=OP_SYSREQ_D;
+-	amx->userdata[UD_OPCODELIST] = (long)NULL;
++#endif
++	amx->userdata[UD_OPCODELIST] = NULL;
+   #endif
+ 
+   /* start browsing code */
+@@ -568,7 +578,7 @@ static int amx_BrowseRelocate(AMX *amx)
+       amx->flags &= ~AMX_FLAG_BROWSE;
+       return AMX_ERR_INVINSTR;
+     } /* if */
+-    #if defined __GNUC__ || defined ASM32 || defined JIT
++    #if !AMX_PORTABLE_C && (defined __GNUC__ || defined ASM32 || defined JIT)
+       /* relocate opcode (only works if the size of an opcode is at least
+        * as big as the size of a pointer (jump address); so basically we
+        * rely on the opcode and a pointer being 32-bit
+@@ -635,13 +645,15 @@ static int amx_BrowseRelocate(AMX *amx)
+     case OP_HALT:
+     case OP_BOUNDS:
+     case OP_PUSHADDR:
++#if !AMX_PORTABLE_C
+     case OP_SYSREQ_D:
++#endif
+       cip+=sizeof(cell);
+       break;
+     case OP_SYSREQ_C:
+ 		{
+ 			if (hook)
+-#if defined __GNUC__ || defined ASM32 || defined JIT
++#if !AMX_PORTABLE_C && (defined __GNUC__ || defined ASM32 || defined JIT)
+ 				hook(amx, opcode_list, &cip);
+ #else
+ 				hook(amx, NULL, &cip);
+@@ -901,13 +913,32 @@ int AMXAPI amx_Init(AMX *amx, void *program)
+     amx->callback=amx_Callback;
+   amx->data=NULL;
+ 
++#if AMX_PORTABLE_C
++  /* These slots contain host-width function pointers, never Pawn cells. */
++  amx->native_binding_count=NUMENTRIES(hdr,natives,libraries);
++  amx->native_bindings=NULL;
++  if (amx->native_binding_count>0) {
++    amx->native_bindings=(AMX_NATIVE *)calloc(amx->native_binding_count,sizeof(AMX_NATIVE));
++    if (!amx->native_bindings) {
++      amx->native_binding_count=0;
++      return AMX_ERR_MEMORY;
++    }
++  }
++#endif
++
+   /* relocate call and jump instructions */
+   hook = (BROWSEHOOK)amx->usertags[UT_BROWSEHOOK];
+   if (hook)
+ 	  hook(amx, NULL, NULL);
+-  amx_BrowseRelocate(amx);
+-
+-  return AMX_ERR_NONE;
++  int browse_error=amx_BrowseRelocate(amx);
++#if AMX_PORTABLE_C
++  if (browse_error!=AMX_ERR_NONE) {
++    free(amx->native_bindings);
++    amx->native_bindings=NULL;
++    amx->native_binding_count=0;
++  }
++#endif
++  return browse_error;
+ }
+ 
+ #if defined JIT
+@@ -1015,6 +1046,11 @@ int AMXAPI amx_InitJIT(AMX *amx,void *compiled_program,void *reloc_table)
+ #if defined AMX_CLEANUP
+ int AMXAPI amx_Cleanup(AMX *amx)
+ {
++#if AMX_PORTABLE_C
++  free(amx->native_bindings);
++  amx->native_bindings=NULL;
++  amx->native_binding_count=0;
++#endif
+   #if (defined _Windows || defined LINUX || defined __FreeBSD__ || defined __OpenBSD__ || defined __APPLE__) && !defined AMX_NODYNALOAD
+     #if defined _Windows
+       typedef int (FAR WINAPI *AMX_ENTRY)(AMX FAR *amx);
+@@ -1090,6 +1126,20 @@ int AMXAPI amx_Clone(AMX *amxClone, AMX *amxSource, void *data)
+     amxClone->debug=amxSource->debug;
+   amxClone->flags=amxSource->flags;
+ 
++#if AMX_PORTABLE_C
++  amxClone->native_bindings=NULL;
++  amxClone->native_binding_count=amxSource->native_binding_count;
++  if (amxClone->native_binding_count>0) {
++    amxClone->native_bindings=(AMX_NATIVE *)malloc(amxClone->native_binding_count*sizeof(AMX_NATIVE));
++    if (!amxClone->native_bindings) {
++      amxClone->native_binding_count=0;
++      return AMX_ERR_MEMORY;
++    }
++    memcpy(amxClone->native_bindings,amxSource->native_bindings,
++           amxClone->native_binding_count*sizeof(AMX_NATIVE));
++  }
++#endif
++
+   /* copy the data segment; the stack and the heap can be left uninitialized */
+   assert(data!=NULL);
+   amxClone->data=(unsigned char _FAR *)data;
+@@ -1427,6 +1477,37 @@ static AMX_NATIVE findfunction(const char *name, const AMX_NATIVE_INFO *list, in
+ 
+ const char *no_function;
+ 
++static bool native_is_bound(AMX *amx, int index, AMX_FUNCSTUB *func)
++{
++#if AMX_PORTABLE_C
++  return amx->native_bindings && index>=0 && index<amx->native_binding_count
++         && amx->native_bindings[index]!=NULL;
++#else
++  return func->address!=0;
++#endif
++}
++
++static bool native_storage_ready(AMX *amx, int count)
++{
++#if AMX_PORTABLE_C
++  return count==amx->native_binding_count && (count==0 || amx->native_bindings);
++#else
++  return true;
++#endif
++}
++
++static void bind_native(AMX *amx, int index, AMX_FUNCSTUB *func, AMX_NATIVE callback)
++{
++#if AMX_PORTABLE_C
++  amx->native_bindings[index]=callback;
++  /* Runtime lookup uses the side table; this file-format field is a marker.
++   * Clones share the image but own independent bindings. */
++  func->address=callback ? (ucell)index+1 : 0;
++#else
++  func->address=(ucell)callback;
++#endif
++}
++
+ int AMXAPI amx_CheckNatives(AMX *amx, AMX_NATIVE_FILTER nf)
+ {
+   AMX_FUNCSTUB *func;
+@@ -1441,7 +1522,7 @@ int AMXAPI amx_CheckNatives(AMX *amx, AMX_NATIVE_FILTER nf)
+ 
+   func=GETENTRY(hdr,natives,0);
+   for (i=0; i<numnatives; i++) {
+-    if (func->address==0) {
++    if (!native_is_bound(amx,i,func)) {
+       /* this function is not yet located */
+       res=nf(amx,i);
+       if (!res)
+@@ -1461,18 +1542,24 @@ int AMXAPI amx_RegisterToAny(AMX *amx, AMX_NATIVE f)
+   AMX_HEADER *hdr;
+   int i,numnatives,err;
+ 
++  if (f==NULL)
++    return AMX_ERR_PARAMS;
++
+   hdr=(AMX_HEADER *)amx->base;
+   assert(hdr!=NULL);
+   assert(hdr->magic==AMX_MAGIC);
+   assert(hdr->natives<=hdr->libraries);
+   numnatives=NUMENTRIES(hdr,natives,libraries);
+ 
++  if (!native_storage_ready(amx,numnatives))
++    return AMX_ERR_INIT;
++
+   err=AMX_ERR_NONE;
+   func=GETENTRY(hdr,natives,0);
+   for (i=0; i<numnatives; i++) {
+-    if (func->address==0) {
++    if (!native_is_bound(amx,i,func)) {
+       /* this function is not yet located */
+-      func->address=(ucell)f;
++      bind_native(amx,i,func,f);
+     } /* if */
+     func=(AMX_FUNCSTUB*)((unsigned char*)func+hdr->defsize);
+   } /* for */
+@@ -1494,15 +1581,18 @@ int AMXAPI amx_Reregister(AMX *amx, const AMX_NATIVE_INFO *list, int number)
+   assert(hdr->natives<=hdr->libraries);
+   numnatives=NUMENTRIES(hdr,natives,libraries);
+ 
++  if (!native_storage_ready(amx,numnatives))
++    return 0;
++
+   count=0;
+   func=GETENTRY(hdr,natives,0);
+   for (i=0; i<numnatives; i++) {
+-    if (func->address!=0) {
++    if (native_is_bound(amx,i,func)) {
+       /* this function is located */
+       funcptr=(list!=NULL) ? findfunction(GETENTRYNAME(hdr,func),list,number) : NULL;
+       if (funcptr!=NULL)
+       {
+-        func->address=(ucell)funcptr;
++        bind_native(amx,i,func,funcptr);
+         count++;
+       }
+     } /* if */
+@@ -1524,15 +1614,18 @@ int AMXAPI amx_Register(AMX *amx, const AMX_NATIVE_INFO *list, int number)
+   assert(hdr->natives<=hdr->libraries);
+   numnatives=NUMENTRIES(hdr,natives,libraries);
+ 
++  if (!native_storage_ready(amx,numnatives))
++    return AMX_ERR_INIT;
++
+   err=AMX_ERR_NONE;
+   func=GETENTRY(hdr,natives,0);
+   for (i=0; i<numnatives; i++) {
+-    if (func->address==0) {
++    if (!native_is_bound(amx,i,func)) {
+       /* this function is not yet located */
+       funcptr=(list!=NULL) ? findfunction(GETENTRYNAME(hdr,func),list,number) : NULL;
+       if (funcptr!=NULL)
+       {
+-        func->address=(ucell)funcptr;
++        bind_native(amx,i,func,funcptr);
+       } else {
+         no_function = GETENTRYNAME(hdr,func);
+         err=AMX_ERR_NOTFOUND;
+@@ -1624,9 +1717,14 @@ int AMXAPI amx_PushString(AMX *amx, cell *amx_addr, cell **phys_addr, const char
+ #define SKIPPARAM(n)    ( cip=(cell *)cip+(n) )
+ #define PUSH(v)         ( stk-=sizeof(cell), *(cell *)(data+(int)stk)=v )
+ #define POP(v)          ( v=*(cell *)(data+(int)stk), stk+=sizeof(cell) )
++#if AMX_PORTABLE_C
++  #define SAVED_CIP(cip,code) ((cell)((unsigned char *)(cip)-(code)))
++#else
++  #define SAVED_CIP(cip,code) ((cell)(cip))
++#endif
+ #define ABORT(amx,v)    { (amx)->stk=reset_stk; \
+ 						  (amx)->hea=reset_hea; \
+-						  (amx)->cip=(cell)cip; \
++						  (amx)->cip=SAVED_CIP(cip,code); \
+ 						  (amx)->pri=pri; \
+ 						  (amx)->alt=alt; \
+ 						  return v; \
+@@ -1636,7 +1734,7 @@ int AMXAPI amx_PushString(AMX *amx, cell *amx_addr, cell **phys_addr, const char
+ #define CHKSTACK()      if (stk>amx->stp) return AMX_ERR_STACKLOW
+ #define CHKHEAP()       if (hea<amx->hlw) return AMX_ERR_HEAPLOW
+ 
+-#if defined __GNUC__ && !(defined ASM32 || defined JIT)
++#if !AMX_PORTABLE_C && defined __GNUC__ && !(defined ASM32 || defined JIT)
+     /* GNU C version uses the "labels as values" extension to create
+      * fast "indirect threaded" interpreter.
+      */
+@@ -3205,51 +3303,60 @@ int AMXAPI amx_Exec(AMX *amx, cell *retval, int index)
+         cip=(cell *)((unsigned char *)cip+sizeof(cell));
+       break;
+     case OP_SHL:
+-      pri<<=alt;
++      pri=(cell)((ucell)pri << ((ucell)alt & (PAWN_CELL_SIZE-1)));
+       break;
+     case OP_SHR:
+-      pri=(ucell)pri >> (int)alt;
++      pri=(ucell)pri >> ((ucell)alt & (PAWN_CELL_SIZE-1));
+       break;
+     case OP_SSHR:
+-      pri>>=alt;
++      pri>>=((ucell)alt & (PAWN_CELL_SIZE-1));
+       break;
+     case OP_SHL_C_PRI:
+       GETPARAM(offs);
+-      pri<<=offs;
++      pri=(cell)((ucell)pri << ((ucell)offs & (PAWN_CELL_SIZE-1)));
+       break;
+     case OP_SHL_C_ALT:
+       GETPARAM(offs);
+-      alt<<=offs;
++      alt=(cell)((ucell)alt << ((ucell)offs & (PAWN_CELL_SIZE-1)));
+       break;
+     case OP_SHR_C_PRI:
+       GETPARAM(offs);
+-      pri=(ucell)pri >> (int)offs;
++      pri=(ucell)pri >> ((ucell)offs & (PAWN_CELL_SIZE-1));
+       break;
+     case OP_SHR_C_ALT:
+       GETPARAM(offs);
+-      alt=(ucell)alt >> (int)offs;
++      alt=(ucell)alt >> ((ucell)offs & (PAWN_CELL_SIZE-1));
+       break;
+     case OP_SMUL:
+-      pri*=alt;
++      pri=(cell)((ucell)pri * (ucell)alt);
+       break;
+     case OP_SDIV:
+       if (alt==0)
+         ABORT(amx,AMX_ERR_DIVIDE);
+-      /* divide must always round down; this is a bit
+-       * involved to do in a machine-independent way.
+-       */
+-      offs=(pri % alt + alt) % alt;     /* true modulus */
+-      pri=(pri - offs) / alt;           /* division result */
++      if (pri==(cell)((ucell)1 << (PAWN_CELL_SIZE-1)) && alt==-1)
++        ABORT(amx,AMX_ERR_DOMAIN);
++      /* Pawn division rounds down. Adjust C's truncating result without the
++       * overflowing (remainder + divisor) expression used by the old C VM. */
++      offs=pri % alt;
++      pri/=alt;
++      if (offs!=0 && ((offs<0)!=(alt<0))) {
++        pri--;
++        offs+=alt;
++      }
+       alt=offs;
+       break;
+     case OP_SDIV_ALT:
+       if (pri==0)
+         ABORT(amx,AMX_ERR_DIVIDE);
+-      /* divide must always round down; this is a bit
+-       * involved to do in a machine-independent way.
+-       */
+-      offs=(alt % pri + pri) % pri;     /* true modulus */
+-      pri=(alt - offs) / pri;           /* division result */
++      if (alt==(cell)((ucell)1 << (PAWN_CELL_SIZE-1)) && pri==-1)
++        ABORT(amx,AMX_ERR_DOMAIN);
++      offs2=pri;
++      offs=alt % offs2;
++      pri=alt / offs2;
++      if (offs!=0 && ((offs<0)!=(offs2<0))) {
++        pri--;
++        offs+=offs2;
++      }
+       alt=offs;
+       break;
+     case OP_UMUL:
+@@ -3270,13 +3377,13 @@ int AMXAPI amx_Exec(AMX *amx, cell *retval, int index)
+       alt=offs;
+       break;
+     case OP_ADD:
+-      pri+=alt;
++      pri=(cell)((ucell)pri + (ucell)alt);
+       break;
+     case OP_SUB:
+-      pri-=alt;
++      pri=(cell)((ucell)pri - (ucell)alt);
+       break;
+     case OP_SUB_ALT:
+-      pri=alt-pri;
++      pri=(cell)((ucell)alt - (ucell)pri);
+       break;
+     case OP_AND:
+       pri&=alt;
+@@ -3291,18 +3398,18 @@ int AMXAPI amx_Exec(AMX *amx, cell *retval, int index)
+       pri=!pri;
+       break;
+     case OP_NEG:
+-      pri=-pri;
++      pri=(cell)((ucell)0 - (ucell)pri);
+       break;
+     case OP_INVERT:
+       pri=~pri;
+       break;
+     case OP_ADD_C:
+       GETPARAM(offs);
+-      pri+=offs;
++      pri=(cell)((ucell)pri + (ucell)offs);
+       break;
+     case OP_SMUL_C:
+       GETPARAM(offs);
+-      pri*=offs;
++      pri=(cell)((ucell)pri * (ucell)offs);
+       break;
+     case OP_ZERO_PRI:
+       pri=0;
+@@ -3365,38 +3472,38 @@ int AMXAPI amx_Exec(AMX *amx, cell *retval, int index)
+       pri= alt==offs ? 1 : 0;
+       break;
+     case OP_INC_PRI:
+-      pri++;
++      pri=(cell)((ucell)pri + 1);
+       break;
+     case OP_INC_ALT:
+-      alt++;
++      alt=(cell)((ucell)alt + 1);
+       break;
+     case OP_INC:
+       GETPARAM(offs);
+-      *(cell *)(data+(int)offs) += 1;
++      *(ucell *)(data+(int)offs) += 1;
+       break;
+     case OP_INC_S:
+       GETPARAM(offs);
+-      *(cell *)(data+(int)frm+(int)offs) += 1;
++      *(ucell *)(data+(int)frm+(int)offs) += 1;
+       break;
+     case OP_INC_I:
+-      *(cell *)(data+(int)pri) += 1;
++      *(ucell *)(data+(int)pri) += 1;
+       break;
+     case OP_DEC_PRI:
+-      pri--;
++      pri=(cell)((ucell)pri - 1);
+       break;
+     case OP_DEC_ALT:
+-      alt--;
++      alt=(cell)((ucell)alt - 1);
+       break;
+     case OP_DEC:
+       GETPARAM(offs);
+-      *(cell *)(data+(int)offs) -= 1;
++      *(ucell *)(data+(int)offs) -= 1;
+       break;
+     case OP_DEC_S:
+       GETPARAM(offs);
+-      *(cell *)(data+(int)frm+(int)offs) -= 1;
++      *(ucell *)(data+(int)frm+(int)offs) -= 1;
+       break;
+     case OP_DEC_I:
+-      *(cell *)(data+(int)pri) -= 1;
++      *(ucell *)(data+(int)pri) -= 1;
+       break;
+     case OP_MOVS:
+       GETPARAM(offs);
+@@ -3500,6 +3607,9 @@ int AMXAPI amx_Exec(AMX *amx, cell *retval, int index)
+       } /* if */
+       break;
+     case OP_SYSREQ_D:
++#if AMX_PORTABLE_C
++      ABORT(amx,AMX_ERR_INVINSTR);
++#else
+       GETPARAM(offs);
+       /* save a few registers */
+       amx->cip=(cell)((unsigned char *)cip-code);
+@@ -3520,6 +3630,7 @@ int AMXAPI amx_Exec(AMX *amx, cell *retval, int index)
+         ABORT(amx,amx->error);
+       } /* if */
+       break;
++#endif
+     case OP_LINE:
+       SKIPPARAM(2);
+       break;
+diff --git a/amxmodx/amx.h b/amxmodx/amx.h
+index e6ccb4a..3e176cc 100755
+--- a/amxmodx/amx.h
++++ b/amxmodx/amx.h
+@@ -147,6 +147,21 @@ extern  "C" {
+   #error Unsupported cell size (PAWN_CELL_SIZE)
+ #endif
+ 
++/* Trueng portability: bytecode cells remain 32-bit even on a 64-bit host.
++ * Never put host code/native pointers into those cells. The portable C
++ * interpreter uses code-relative offsets and a separate native binding table.
++ */
++#if !defined AMX_PORTABLE_C
++  #if defined __SIZEOF_POINTER__ && __SIZEOF_POINTER__ > (PAWN_CELL_SIZE / 8)
++    #define AMX_PORTABLE_C 1
++  #else
++    #define AMX_PORTABLE_C 0
++  #endif
++#endif
++#if AMX_PORTABLE_C && (defined ASM32 || defined JIT)
++  #error The portable AMX interpreter cannot use the pointer-encoding ASM/JIT backends
++#endif
++
+ #define UNPACKEDMAX   ((1L << (sizeof(cell)-1)*8) - 1)
+ #define UNLIMITED     (~1u >> 1)
+ 
+@@ -255,6 +270,11 @@ typedef struct tagAMX {
+   /* support variables for the JIT */
+   int reloc_size      PACKED; /* required temporary buffer for relocations */
+   long code_size      PACKED; /* estimated memory footprint of the native code */
++#if AMX_PORTABLE_C
++  /* Runtime-only storage; AMX_HEADER and on-disk function stubs are unchanged. */
++  AMX_NATIVE *native_bindings PACKED;
++  int native_binding_count PACKED;
++#endif
+ } PACKED AMX;
+ 
+ /* The AMX_HEADER structure is both the memory format as the file format. The
+diff --git a/amxmodx/amxcore.cpp b/amxmodx/amxcore.cpp
+index 2d1352d..f799d80 100755
+--- a/amxmodx/amxcore.cpp
++++ b/amxmodx/amxcore.cpp
+@@ -422,21 +422,22 @@ static cell AMX_NATIVE_CALL existproperty(AMX *amx,cell *params)
+  * generator" that has been extended to 31-bits (the standard C version returns
+  * only 15-bits).
+  */
+-#define INITIAL_SEED  0xcaa938dbL
+-static unsigned long IL_StandardRandom_seed = INITIAL_SEED; /* always use a non-zero seed */
+-#define IL_RMULT 1103515245L
++#define INITIAL_SEED  0xcaa938dbU
++/* The algorithm is 32-bit even on LP64 hosts; unsigned long is not. */
++static uint32_t IL_StandardRandom_seed = INITIAL_SEED; /* always use a non-zero seed */
++#define IL_RMULT 1103515245U
+ #if defined __BORLANDC__ || defined __WATCOMC__
+   #pragma argsused
+ #endif
+ static cell AMX_NATIVE_CALL core_random(AMX *amx,cell *params)
+ {
+-    unsigned long lo, hi, ll, lh, hh, hl;
+-    unsigned long result;
++    uint32_t lo, hi, ll, lh, hh, hl;
++    uint32_t result;
+ 
+     /* one-time initialization (or, mostly one-time) */
+     #if !defined SN_TARGET_PS2 && !defined _WIN32_WCE
+         if (IL_StandardRandom_seed == INITIAL_SEED)
+-            IL_StandardRandom_seed=(unsigned long)time(NULL);
++            IL_StandardRandom_seed=(uint32_t)time(NULL);
+     #endif
+ 
+     lo = IL_StandardRandom_seed & 0xffff;
+@@ -447,7 +448,7 @@ static cell AMX_NATIVE_CALL core_random(AMX *amx,cell *params)
+     hl = hi * (IL_RMULT  & 0xffff);
+     hh = hi * (IL_RMULT >> 16    );
+     result = ((ll + 12345) >> 16) + lh + hl + (hh << 16);
+-    result &= ~LONG_MIN;        /* remove sign bit */
++    result &= 0x7fffffffU;      /* 31-bit non-negative result on every host */
+     if (params[1]!=0)
+         result %= params[1];
+     return (cell)result;
+diff --git a/amxmodx/amxmodx.cpp b/amxmodx/amxmodx.cpp
+index b73858b..01b162a 100755
+--- a/amxmodx/amxmodx.cpp
++++ b/amxmodx/amxmodx.cpp
+@@ -2546,7 +2546,7 @@ static cell AMX_NATIVE_CALL get_localinfo(AMX *amx, cell *params) /* 3 param */
+ 	int ilen;
+ 	char* sptemp = get_amxstring(amx, params[1], 0, ilen);
+ 
+-	char *value = LOCALINFO(sptemp);
++	const char *value = get_localinfo(sptemp, "");
+ 	return set_amxstring_utf8(amx, params[2], value, strlen(value), params[3]);
+ }
+ 
+@@ -4245,7 +4245,7 @@ static cell AMX_NATIVE_CALL ExecuteForward(AMX *amx, cell *params)
+ 		cell *phys_addr;
+ 	};
+ 
+-	cell ps[FORWARD_MAX_PARAMS];
++	ForwardValue ps[FORWARD_MAX_PARAMS];
+ 	allot_info allots[FORWARD_MAX_PARAMS];
+ 	cell count = params[0] / sizeof(cell);
+ 	if (count - 2 != g_forwards.getParamsNum(id))
+@@ -4269,12 +4269,12 @@ static cell AMX_NATIVE_CALL ExecuteForward(AMX *amx, cell *params)
+ 				return 0;
+ 			}
+ 			strcpy((char *)allots[i-3].phys_addr, tmp);
+-			ps[i-3] = (cell)allots[i-3].phys_addr;
++			ps[i-3] = reinterpret_cast<ForwardValue>(allots[i-3].phys_addr);
+ 		}
+ 		else if (param_type == FP_CELL_BYREF)
+ 		{
+ 			cell *temp = get_amxaddr(amx, params[i]);
+-			ps[i-3] = reinterpret_cast<cell>(temp);
++			ps[i-3] = reinterpret_cast<ForwardValue>(temp);
+ 		}
+ 		else
+ 		{
+diff --git a/amxmodx/cvars.cpp b/amxmodx/cvars.cpp
+index 8e27209..4d99416 100644
+--- a/amxmodx/cvars.cpp
++++ b/amxmodx/cvars.cpp
+@@ -10,6 +10,15 @@
+ #include "CvarManager.h"
+ #include "amxmodx.h"
+ #include "nongpl_matches.h"
++#include "PawnHandles.h"
++
++static cell CvarHandle(AMX *amx, cvar_t *var)
++{
++	cell handle = g_PawnHandles.FindOrCreate(var, PawnHandleKind::Cvar);
++	if (var && !handle)
++		LogError(amx, AMX_ERR_NATIVE, "Unable to allocate a cvar handle");
++	return handle;
++}
+ 
+ char CVarTempBuffer[64];
+ const char *invis_cvar_list[5] ={ "amxmodx_version", "amxmodx_modules", "amx_debug", "amx_mldebug", "amx_client_languages" };
+@@ -17,6 +26,12 @@ const char *invis_cvar_list[5] ={ "amxmodx_version", "amxmodx_modules", "amx_deb
+ // create_cvar(const name[], const default_value[], flags = 0, const description[] = "", bool:has_min = false, Float:min_val = 0.0, bool:has_max = false, Float:max_val = 0.0)
+ static cell AMX_NATIVE_CALL create_cvar(AMX *amx, cell *params)
+ {
++	if ((params[5] || params[7]) && !g_CvarManager.CanHook())
++	{
++		LogError(amx, AMX_ERR_NATIVE, "Cvar bounds require an available engine cvar hook");
++		return 0;
++	}
++
+ 	int length;
+ 	const char* name     = get_amxstring(amx, params[1], 0, length);
+ 	const char* value    = get_amxstring(amx, params[2], 1, length);
+@@ -57,7 +72,7 @@ static cell AMX_NATIVE_CALL create_cvar(AMX *amx, cell *params)
+ 		g_CvarManager.SetCvarMin(info, hasMin, minVal, plugin->getId());
+ 		g_CvarManager.SetCvarMax(info, hasMax, maxVal, plugin->getId());
+ 
+-		return reinterpret_cast<cell>(info->var);
++		return CvarHandle(amx, info->var);
+ 	}
+ 
+ 	return 0;
+@@ -84,7 +99,7 @@ static cell AMX_NATIVE_CALL register_cvar(AMX *amx, cell *params)
+ 
+ 	if (info)
+ 	{
+-		return reinterpret_cast<cell>(info->var);
++		return CvarHandle(amx, info->var);
+ 	}
+ 
+ 	return 0;
+@@ -105,17 +120,23 @@ static cell AMX_NATIVE_CALL get_cvar_pointer(AMX *amx, cell *params)
+ 
+ 	CvarInfo* info = g_CvarManager.FindCvar(name);
+ 
+-	return reinterpret_cast<cell>(info ? info->var : 0);
++	return CvarHandle(amx, info ? info->var : nullptr);
+ }
+ 
+ // hook_cvar_change(cvarHandle, const callback[])
+ static cell AMX_NATIVE_CALL hook_cvar_change(AMX *amx, cell *params)
+ {
+-	cvar_t* var = reinterpret_cast<cvar_t*>(params[1]);
++	cvar_t* var = static_cast<cvar_t*>(g_PawnHandles.Find(params[1], PawnHandleKind::Cvar));
+ 
+ 	if (!var)
+ 	{
+-		LogError(amx, AMX_ERR_NATIVE, "Invalid cvar handle: %p", var);
++		LogError(amx, AMX_ERR_NATIVE, "Invalid cvar handle: %d", params[1]);
++		return 0;
++	}
++
++	if (!g_CvarManager.CanHook())
++	{
++		LogError(amx, AMX_ERR_NATIVE, "Cvar hooks are unavailable on this engine/build");
+ 		return 0;
+ 	}
+ 
+@@ -128,17 +149,23 @@ static cell AMX_NATIVE_CALL hook_cvar_change(AMX *amx, cell *params)
+ 		return 0;
+ 	}
+ 
+-	return reinterpret_cast<cell>(forward);
++	cell handle = g_PawnHandles.FindOrCreate(forward, PawnHandleKind::CvarHook, amx);
++	if (!handle)
++	{
++		forward->state = AutoForward::FSTATE_STOP;
++		LogError(amx, AMX_ERR_NATIVE, "Unable to allocate a cvar hook handle");
++	}
++	return handle;
+ }
+ 
+ // enable_cvar_hook(cvarhook:handle);
+ static cell AMX_NATIVE_CALL enable_cvar_hook(AMX *amx, cell *params)
+ {
+-	AutoForward* forward = reinterpret_cast<AutoForward*>(params[1]);
++	AutoForward* forward = static_cast<AutoForward*>(g_PawnHandles.Find(params[1], PawnHandleKind::CvarHook));
+ 
+ 	if (!forward)
+ 	{
+-		LogError(amx, AMX_ERR_NATIVE, "Invalid cvar hook handle: %p", forward);
++		LogError(amx, AMX_ERR_NATIVE, "Invalid cvar hook handle: %d", params[1]);
+ 		return 0;
+ 	}
+ 
+@@ -150,11 +177,11 @@ static cell AMX_NATIVE_CALL enable_cvar_hook(AMX *amx, cell *params)
+ // disable_cvar_hook(cvarhook:handle);
+ static cell AMX_NATIVE_CALL disable_cvar_hook(AMX *amx, cell *params)
+ {
+-	AutoForward* forward = reinterpret_cast<AutoForward*>(params[1]);
++	AutoForward* forward = static_cast<AutoForward*>(g_PawnHandles.Find(params[1], PawnHandleKind::CvarHook));
+ 
+ 	if (!forward)
+ 	{
+-		LogError(amx, AMX_ERR_NATIVE, "Invalid cvar hook handle: %p", forward);
++		LogError(amx, AMX_ERR_NATIVE, "Invalid cvar hook handle: %d", params[1]);
+ 		return 0;
+ 	}
+ 
+@@ -284,10 +311,10 @@ static cell AMX_NATIVE_CALL set_cvar_string(AMX *amx, cell *params)
+ // get_pcvar_flags(pcvar)
+ static cell AMX_NATIVE_CALL get_pcvar_flags(AMX *amx, cell *params)
+ {
+-	cvar_t *ptr = reinterpret_cast<cvar_t *>(params[1]);
++	cvar_t *ptr = static_cast<cvar_t *>(g_PawnHandles.Find(params[1], PawnHandleKind::Cvar));
+ 	if (!ptr)
+ 	{
+-		LogError(amx, AMX_ERR_NATIVE, "Invalid CVAR pointer");
++		LogError(amx, AMX_ERR_NATIVE, "Invalid CVAR handle: %d", params[1]);
+ 		return 0;
+ 	}
+ 
+@@ -297,10 +324,10 @@ static cell AMX_NATIVE_CALL get_pcvar_flags(AMX *amx, cell *params)
+ // Float:get_pcvar_float(pcvar)
+ static cell AMX_NATIVE_CALL get_pcvar_float(AMX *amx, cell *params)
+ {
+-	cvar_t *ptr = reinterpret_cast<cvar_t *>(params[1]);
++	cvar_t *ptr = static_cast<cvar_t *>(g_PawnHandles.Find(params[1], PawnHandleKind::Cvar));
+ 	if (!ptr)
+ 	{
+-		LogError(amx, AMX_ERR_NATIVE, "Invalid CVAR pointer");
++		LogError(amx, AMX_ERR_NATIVE, "Invalid CVAR handle: %d", params[1]);
+ 		return 0;
+ 	}
+ 
+@@ -310,10 +337,10 @@ static cell AMX_NATIVE_CALL get_pcvar_float(AMX *amx, cell *params)
+ // get_pcvar_num(pcvar)
+ static cell AMX_NATIVE_CALL get_pcvar_num(AMX *amx, cell *params)
+ {
+-	cvar_t *ptr = reinterpret_cast<cvar_t *>(params[1]);
++	cvar_t *ptr = static_cast<cvar_t *>(g_PawnHandles.Find(params[1], PawnHandleKind::Cvar));
+ 	if (!ptr)
+ 	{
+-		LogError(amx, AMX_ERR_NATIVE, "Invalid CVAR pointer");
++		LogError(amx, AMX_ERR_NATIVE, "Invalid CVAR handle: %d", params[1]);
+ 		return 0;
+ 	}
+ 
+@@ -329,10 +356,10 @@ static cell AMX_NATIVE_CALL get_pcvar_bool(AMX *amx, cell *params)
+ // get_pcvar_string(pcvar, string[], maxlen)
+ static cell AMX_NATIVE_CALL get_pcvar_string(AMX *amx, cell *params)
+ {
+-	cvar_t *ptr = reinterpret_cast<cvar_t *>(params[1]);
++	cvar_t *ptr = static_cast<cvar_t *>(g_PawnHandles.Find(params[1], PawnHandleKind::Cvar));
+ 	if (!ptr)
+ 	{
+-		LogError(amx, AMX_ERR_NATIVE, "Invalid CVAR pointer");
++		LogError(amx, AMX_ERR_NATIVE, "Invalid CVAR handle: %d", params[1]);
+ 		return 0;
+ 	}
+ 
+@@ -342,12 +369,12 @@ static cell AMX_NATIVE_CALL get_pcvar_string(AMX *amx, cell *params)
+ // get_pcvar_bounds(pcvar, CvarBounds:type, &Float:value)
+ static cell AMX_NATIVE_CALL get_pcvar_bounds(AMX *amx, cell *params)
+ {
+-	cvar_t *ptr = reinterpret_cast<cvar_t *>(params[1]);
++	cvar_t *ptr = static_cast<cvar_t *>(g_PawnHandles.Find(params[1], PawnHandleKind::Cvar));
+ 	CvarInfo* info = nullptr;
+ 
+ 	if (!ptr || !(info = g_CvarManager.FindCvar(ptr->name)))
+ 	{
+-		LogError(amx, AMX_ERR_NATIVE, "Invalid CVAR pointer");
++		LogError(amx, AMX_ERR_NATIVE, "Invalid CVAR handle: %d", params[1]);
+ 		return 0;
+ 	}
+ 
+@@ -377,12 +404,12 @@ static cell AMX_NATIVE_CALL get_pcvar_bounds(AMX *amx, cell *params)
+ // bind_pcvar_float(pcvar, &Float:var)
+ static cell AMX_NATIVE_CALL bind_pcvar_float(AMX *amx, cell *params)
+ {
+-	cvar_t *ptr = reinterpret_cast<cvar_t *>(params[1]);
++	cvar_t *ptr = static_cast<cvar_t *>(g_PawnHandles.Find(params[1], PawnHandleKind::Cvar));
+ 	CvarInfo* info = nullptr;
+ 
+ 	if (!ptr || !(info = g_CvarManager.FindCvar(ptr->name)))
+ 	{
+-		LogError(amx, AMX_ERR_NATIVE, "Invalid CVAR pointer");
++		LogError(amx, AMX_ERR_NATIVE, "Invalid CVAR handle: %d", params[1]);
+ 		return 0;
+ 	}
+ 
+@@ -392,12 +419,12 @@ static cell AMX_NATIVE_CALL bind_pcvar_float(AMX *amx, cell *params)
+ // bind_pcvar_num(pcvar, &any:var)
+ static cell AMX_NATIVE_CALL bind_pcvar_num(AMX *amx, cell *params)
+ {
+-	cvar_t *ptr = reinterpret_cast<cvar_t *>(params[1]);
++	cvar_t *ptr = static_cast<cvar_t *>(g_PawnHandles.Find(params[1], PawnHandleKind::Cvar));
+ 	CvarInfo* info = nullptr;
+ 
+ 	if (!ptr || !(info = g_CvarManager.FindCvar(ptr->name)))
+ 	{
+-		LogError(amx, AMX_ERR_NATIVE, "Invalid CVAR pointer");
++		LogError(amx, AMX_ERR_NATIVE, "Invalid CVAR handle: %d", params[1]);
+ 		return 0;
+ 	}
+ 
+@@ -407,12 +434,12 @@ static cell AMX_NATIVE_CALL bind_pcvar_num(AMX *amx, cell *params)
+ // bind_pcvar_string(pcvar, any:var[], varlen)
+ static cell AMX_NATIVE_CALL bind_pcvar_string(AMX *amx, cell *params)
+ {
+-	cvar_t *ptr = reinterpret_cast<cvar_t *>(params[1]);
++	cvar_t *ptr = static_cast<cvar_t *>(g_PawnHandles.Find(params[1], PawnHandleKind::Cvar));
+ 	CvarInfo* info = nullptr;
+ 
+ 	if (!ptr || !(info = g_CvarManager.FindCvar(ptr->name)))
+ 	{
+-		LogError(amx, AMX_ERR_NATIVE, "Invalid CVAR pointer");
++		LogError(amx, AMX_ERR_NATIVE, "Invalid CVAR handle: %d", params[1]);
+ 		return 0;
+ 	}
+ 
+@@ -422,10 +449,10 @@ static cell AMX_NATIVE_CALL bind_pcvar_string(AMX *amx, cell *params)
+ // set_pcvar_flags(pcvar, flags)
+ static cell AMX_NATIVE_CALL set_pcvar_flags(AMX *amx, cell *params)
+ {
+-	cvar_t *ptr = reinterpret_cast<cvar_t *>(params[1]);
++	cvar_t *ptr = static_cast<cvar_t *>(g_PawnHandles.Find(params[1], PawnHandleKind::Cvar));
+ 	if (!ptr)
+ 	{
+-		LogError(amx, AMX_ERR_NATIVE, "Invalid CVAR pointer");
++		LogError(amx, AMX_ERR_NATIVE, "Invalid CVAR handle: %d", params[1]);
+ 		return 0;
+ 	}
+ 
+@@ -437,10 +464,10 @@ static cell AMX_NATIVE_CALL set_pcvar_flags(AMX *amx, cell *params)
+ // set_pcvar_float(pcvar, Float:num)
+ static cell AMX_NATIVE_CALL set_pcvar_float(AMX *amx, cell *params)
+ {
+-	cvar_t *ptr = reinterpret_cast<cvar_t *>(params[1]);
++	cvar_t *ptr = static_cast<cvar_t *>(g_PawnHandles.Find(params[1], PawnHandleKind::Cvar));
+ 	if (!ptr)
+ 	{
+-		LogError(amx, AMX_ERR_NATIVE, "Invalid CVAR pointer");
++		LogError(amx, AMX_ERR_NATIVE, "Invalid CVAR handle: %d", params[1]);
+ 		return 0;
+ 	}
+ 
+@@ -453,10 +480,10 @@ static cell AMX_NATIVE_CALL set_pcvar_float(AMX *amx, cell *params)
+ // set_pcvar_num(pcvar, num)
+ static cell AMX_NATIVE_CALL set_pcvar_num(AMX *amx, cell *params)
+ {
+-	cvar_t *ptr = reinterpret_cast<cvar_t *>(params[1]);
++	cvar_t *ptr = static_cast<cvar_t *>(g_PawnHandles.Find(params[1], PawnHandleKind::Cvar));
+ 	if (!ptr)
+ 	{
+-		LogError(amx, AMX_ERR_NATIVE, "Invalid CVAR pointer");
++		LogError(amx, AMX_ERR_NATIVE, "Invalid CVAR handle: %d", params[1]);
+ 		return 0;
+ 	}
+ 
+@@ -469,10 +496,10 @@ static cell AMX_NATIVE_CALL set_pcvar_num(AMX *amx, cell *params)
+ // set_pcvar_string(pcvar, const string[])
+ static cell AMX_NATIVE_CALL set_pcvar_string(AMX *amx, cell *params)
+ {
+-	cvar_t *ptr = reinterpret_cast<cvar_t *>(params[1]);
++	cvar_t *ptr = static_cast<cvar_t *>(g_PawnHandles.Find(params[1], PawnHandleKind::Cvar));
+ 	if (!ptr)
+ 	{
+-		LogError(amx, AMX_ERR_NATIVE, "Invalid CVAR pointer");
++		LogError(amx, AMX_ERR_NATIVE, "Invalid CVAR handle: %d", params[1]);
+ 		return 0;
+ 	}
+ 
+@@ -486,16 +513,21 @@ static cell AMX_NATIVE_CALL set_pcvar_string(AMX *amx, cell *params)
+ // set_pcvar_bounds(pcvar, CvarBounds:type, bool:set, Float:value = 0.0)
+ static cell AMX_NATIVE_CALL set_pcvar_bounds(AMX *amx, cell *params)
+ {
+-	cvar_t *ptr = reinterpret_cast<cvar_t *>(params[1]);
++	cvar_t *ptr = static_cast<cvar_t *>(g_PawnHandles.Find(params[1], PawnHandleKind::Cvar));
+ 	CvarInfo* info = nullptr;
+ 
+ 	if (!ptr || !(info = g_CvarManager.FindCvar(ptr->name)))
+ 	{
+-		LogError(amx, AMX_ERR_NATIVE, "Invalid CVAR pointer");
++		LogError(amx, AMX_ERR_NATIVE, "Invalid CVAR handle: %d", params[1]);
+ 		return 0;
+ 	}
+ 
+ 	bool set = params[3] != 0;
++	if (set && !g_CvarManager.CanHook())
++	{
++		LogError(amx, AMX_ERR_NATIVE, "Cvar bounds require an available engine cvar hook");
++		return 0;
++	}
+ 	int pluginId = g_plugins.findPluginFast(amx)->getId();
+ 	float value  = amx_ctof(params[4]);
+ 
+@@ -563,7 +595,7 @@ static cell AMX_NATIVE_CALL get_plugins_cvar(AMX *amx, cell *params)
+ 		set_amxstring(amx, params[2], info->name.chars(), params[3]);
+ 		*get_amxaddr(amx, params[4]) = info->var->flags;
+ 		*get_amxaddr(amx, params[5]) = info->pluginId;
+-		*get_amxaddr(amx, params[6]) = reinterpret_cast<cell>(info->var);
++		*get_amxaddr(amx, params[6]) = CvarHandle(amx, info->var);
+ 
+ 		if (*params / sizeof(cell) >= 7)
+ 		{
+diff --git a/amxmodx/datastructs.cpp b/amxmodx/datastructs.cpp
+index ee3549d..105b2d1 100644
+--- a/amxmodx/datastructs.cpp
++++ b/amxmodx/datastructs.cpp
+@@ -13,6 +13,46 @@
+ 
+ NativeHandle<CellArray> ArrayHandles;
+ 
++struct ArrayStringReference
++{
++	CellArray *array;
++	size_t index;
++};
++
++static void DestroyArrayStringReference(void *pointer)
++{
++	delete static_cast<ArrayStringReference *>(pointer);
++}
++
++cell CellArray::stringHandle(size_t index)
++{
++	if (index >= size())
++		return 0;
++	auto found = m_StringHandles.find(index);
++	if (found != m_StringHandles.end()
++		&& g_PawnHandles.Find(found->second, PawnHandleKind::ArrayString))
++		return found->second;
++	auto reference = new ArrayStringReference{this, index};
++	cell handle = g_PawnHandles.Create(reference, PawnHandleKind::ArrayString,
++		nullptr, DestroyArrayStringReference, this);
++	if (!handle)
++		delete reference;
++	else
++		m_StringHandles[index] = handle;
++	return handle;
++}
++
++cell *ResolveArrayStringHandle(cell handle, size_t *length)
++{
++	auto reference = static_cast<ArrayStringReference *>(
++		g_PawnHandles.Find(handle, PawnHandleKind::ArrayString));
++	if (!reference || reference->index >= reference->array->size())
++		return nullptr;
++	*length = reference->array->blocksize();
++	return reference->array->at(reference->index);
++}
++
++
+ // Array:ArrayCreate(cellsize=1, reserved=32);
+ static cell AMX_NATIVE_CALL ArrayCreate(AMX* amx, cell* params)
+ {
+@@ -444,7 +484,10 @@ static cell AMX_NATIVE_CALL ArrayGetStringHandle(AMX* amx, cell* params)
+ 		return 0;
+ 	}
+ 
+-	return reinterpret_cast<cell>(ptr);
++	cell handle = vec->stringHandle(idx);
++	if (!handle)
++		LogError(amx, AMX_ERR_NATIVE, "Unable to allocate an array string handle");
++	return handle;
+ }
+ 
+ // native ArrayInsertArrayAfter(Array:which, item, const any:input[]);
+diff --git a/amxmodx/datastructs.h b/amxmodx/datastructs.h
+index afec465..b45e2b1 100644
+--- a/amxmodx/datastructs.h
++++ b/amxmodx/datastructs.h
+@@ -11,6 +11,7 @@
+ #define DATASTRUCTS_H
+ 
+ #include "natives_handles.h"
++#include "PawnHandles.h"
+ 
+ class CellArray
+ {
+@@ -21,9 +22,12 @@ public:
+ 
+ 	~CellArray()
+ 	{
++		InvalidateStringHandles();
+ 		free(m_Data);
+ 	}
+ 
++	cell stringHandle(size_t index);
++
+ 	size_t size() const
+ 	{
+ 		return m_Size;
+@@ -31,6 +35,7 @@ public:
+ 
+ 	cell *push()
+ 	{
++		InvalidateStringHandles();
+ 		if (!GrowIfNeeded(1))
+ 		{
+ 			return NULL;
+@@ -52,11 +57,13 @@ public:
+ 
+ 	void clear()
+ 	{
++		InvalidateStringHandles();
+ 		m_Size = 0;
+ 	}
+ 
+ 	bool swap(size_t item1, size_t item2)
+ 	{
++		InvalidateStringHandles();
+ 		/* Make sure there is extra space available */
+ 		if (!GrowIfNeeded(1))
+ 		{
+@@ -78,6 +85,7 @@ public:
+ 
+ 	void remove(size_t index)
+ 	{
++		InvalidateStringHandles();
+ 		/* If we're at the end, take the easy way out */
+ 		if (index == m_Size - 1)
+ 		{
+@@ -96,6 +104,7 @@ public:
+ 
+ 	cell *insert_at(size_t index)
+ 	{
++		InvalidateStringHandles();
+ 		/* Make sure it'll fit */
+ 		if (!GrowIfNeeded(1))
+ 		{
+@@ -114,6 +123,7 @@ public:
+ 
+ 	bool resize(size_t count)
+ 	{
++		InvalidateStringHandles();
+ 		if (count <= m_Size)
+ 		{
+ 			m_Size = count;
+@@ -157,6 +167,12 @@ public:
+ 	}
+ 
+ private:
++	void InvalidateStringHandles()
++	{
++		g_PawnHandles.RemoveLifetime(this);
++		m_StringHandles.clear();
++	}
++
+ 	bool GrowIfNeeded(size_t count)
+ 	{
+ 		/* Shortcut out if we can store this */
+@@ -185,6 +201,7 @@ private:
+ 		return (m_Data != NULL);
+ 	}
+ private:
++	std::unordered_map<size_t, cell> m_StringHandles;
+ 	cell  *m_Data;
+ 	size_t m_BlockSize;
+ 	size_t m_AllocSize;
+@@ -193,5 +210,6 @@ private:
+ };
+ 
+ extern NativeHandle<CellArray> ArrayHandles;
++cell *ResolveArrayStringHandle(cell handle, size_t *length);
+ 
+ #endif
+diff --git a/amxmodx/debugger.cpp b/amxmodx/debugger.cpp
+index eb232f6..a6b1a01 100755
+--- a/amxmodx/debugger.cpp
++++ b/amxmodx/debugger.cpp
+@@ -10,6 +10,7 @@
+ #include "amxmodx.h"
+ #include "debugger.h"
+ #include "binlog.h"
++#include "PawnHandles.h"
+ 
+ /**
+  * AMX Mod X Debugging Engine
+@@ -219,6 +220,7 @@ void Debugger::Tracer::Clear()
+ 	while (pInfo)
+ 	{
+ 		pNext = pInfo->next;
++		g_PawnHandles.RemovePointer(pInfo, PawnHandleKind::DebugTrace);
+ 		delete pInfo;
+ 		pInfo = pNext;
+ 	}
+@@ -235,6 +237,7 @@ void Debugger::Tracer::Reset()
+ 
+ 	while (pInfo && pInfo->used)
+ 	{
++		g_PawnHandles.RemovePointer(pInfo, PawnHandleKind::DebugTrace);
+ 		pInfo->used = false;
+ 		pInfo = pInfo->next;
+ 	}
+@@ -396,31 +399,34 @@ int Debugger::FormatError(char *buffer, size_t maxLength)
+ 	return size;
+ }
+ 
+-cell Debugger::_CipAsVa(cell cip)
++uintptr_t Debugger::_CipAsVa(uintptr_t cip)
+ {
+ 	AMX_HEADER *hdr = (AMX_HEADER*)(m_pAmx->base);
+ 	unsigned char *code = m_pAmx->base + (int)hdr->cod;
+ 
+-	if (cip >= (cell)code && cip < (cell)(m_pAmx->base + (int)hdr->dat))
++	if (cip >= reinterpret_cast<uintptr_t>(code) && cip < reinterpret_cast<uintptr_t>(m_pAmx->base + hdr->dat))
+ 	{
+-		return (cell)(cip-(cell)code);
++		return cip-reinterpret_cast<uintptr_t>(code);
+ 	} else {
+-		return (cell)(code + cip);
++		return reinterpret_cast<uintptr_t>(code) + cip;
+ 	}
+ }
+ 
+-int Debugger::_GetOpcodeFromCip(cell cip, cell *&addr)
++int Debugger::_GetOpcodeFromCip(uintptr_t cip, cell *&addr)
+ {
+ 	AMX_HEADER *hdr = (AMX_HEADER*)(m_pAmx->base);
+ 	unsigned char *code = m_pAmx->base + (int)hdr->cod;
+ 
+ 	cell *p_cip = NULL;
+ 	//test if cip is between these 
+-	if (cip >= (cell)code && cip < (cell)(m_pAmx->base + (int)hdr->dat))
++	if (cip >= reinterpret_cast<uintptr_t>(code) && cip < reinterpret_cast<uintptr_t>(m_pAmx->base + hdr->dat))
+ 	{
+-		p_cip = (cell *)(cip);
+-	} else {
++		p_cip = reinterpret_cast<cell *>(cip);
++	} else if (cip < static_cast<uintptr_t>(hdr->dat - hdr->cod)) {
+ 		p_cip = (cell *)(code + cip);
++	} else {
++		addr = nullptr;
++		return 0;
+ 	}
+ 
+ 	//move forward one entry
+@@ -862,6 +868,7 @@ int Handler::HandleError(const char *msg)
+ 
+ 	amx_Release(m_pAmx, hea_addr);
+ 
++	g_PawnHandles.RemoveOwnerKind(m_pAmx, PawnHandleKind::DebugTrace);
+ 	m_Handling = false;
+ 	m_pTrace = nullptr;
+ 	m_FmtCache = nullptr;
+@@ -906,7 +913,7 @@ static cell AMX_NATIVE_CALL dbg_trace_begin(AMX *amx, cell *params)
+ 
+ 	trace_info_t *pTrace = pHandler->GetTrace();
+ 
+-	return (cell)(pTrace);
++	return g_PawnHandles.FindOrCreate(pTrace, PawnHandleKind::DebugTrace, amx);
+ }
+ 
+ static cell AMX_NATIVE_CALL dbg_trace_next(AMX *amx, cell *params)
+@@ -916,10 +923,10 @@ static cell AMX_NATIVE_CALL dbg_trace_next(AMX *amx, cell *params)
+ 	if (!pDebugger)
+ 		return 0;
+ 
+-	trace_info_t *pTrace = (trace_info_t *)(params[1]);
++	trace_info_t *pTrace = static_cast<trace_info_t *>(g_PawnHandles.Find(params[1], PawnHandleKind::DebugTrace, amx));
+ 
+ 	if (pTrace)
+-		return (cell)(pDebugger->GetNextTrace(pTrace));
++		return g_PawnHandles.FindOrCreate(pDebugger->GetNextTrace(pTrace), PawnHandleKind::DebugTrace, amx);
+ 
+ 	return 0;
+ }
+@@ -931,7 +938,7 @@ static cell AMX_NATIVE_CALL dbg_trace_info(AMX *amx, cell *params)
+ 	if (!pDebugger)
+ 		return 0;
+ 
+-	trace_info_t *pTrace = (trace_info_t *)(params[1]);
++	trace_info_t *pTrace = static_cast<trace_info_t *>(g_PawnHandles.Find(params[1], PawnHandleKind::DebugTrace, amx));
+ 
+ 	if (!pTrace)
+ 		return 0;
+@@ -943,7 +950,7 @@ static cell AMX_NATIVE_CALL dbg_trace_info(AMX *amx, cell *params)
+ 	pDebugger->GetTraceInfo(pTrace, lLine, function, file);
+ 
+ 	set_amxstring(amx, params[3], function ? function : "", params[4]);
+-	set_amxstring(amx, params[5], file ? file : "", params[5]);
++	set_amxstring(amx, params[5], file ? file : "", params[6]);
+ 	*line_addr = (cell)lLine + 1;
+ 
+ 	return 1;
+diff --git a/amxmodx/debugger.h b/amxmodx/debugger.h
+index 01f6b24..b961c34 100755
+--- a/amxmodx/debugger.h
++++ b/amxmodx/debugger.h
+@@ -111,8 +111,8 @@ public:
+ private:
+ 	void _CacheAmxOpcodeList();
+ 	
+-	int _GetOpcodeFromCip(cell cip, cell *&addr);
+-	cell _CipAsVa(cell cip);
++	int _GetOpcodeFromCip(uintptr_t cip, cell *&addr);
++	uintptr_t _CipAsVa(uintptr_t cip);
+ 	
+ 	const char *_GetFilename();
+ 	const char *_GetVersion();
+diff --git a/amxmodx/file.cpp b/amxmodx/file.cpp
+index 7d66761..bfc7803 100755
+--- a/amxmodx/file.cpp
++++ b/amxmodx/file.cpp
+@@ -10,9 +10,44 @@
+ #include "amxmodx.h"
+ #include "CFileSystem.h"
+ #include "CLibrarySys.h"
++#include "PawnHandles.h"
+ 
+ using namespace ke;
+ 
++static bool RequireValveFileSystem(AMX *amx)
++{
++	if (g_FileSystem)
++		return true;
++	LogError(amx, AMX_ERR_NATIVE, "Valve filesystem interface is unavailable; use standard file I/O");
++	return false;
++}
++
++static void DestroyFileHandle(void *pointer)
++{
++	delete static_cast<FileObject *>(pointer);
++}
++
++static cell CreateFileHandle(AMX *amx, FileObject *file)
++{
++	cell handle = g_PawnHandles.Create(file, PawnHandleKind::File, amx, DestroyFileHandle);
++	if (!handle)
++	{
++		delete file;
++		LogError(amx, AMX_ERR_NATIVE, "Unable to allocate a file handle");
++	}
++	return handle;
++}
++
++static FileObject *GetFileHandle(AMX *amx, cell handle)
++{
++	auto file = static_cast<FileObject *>(g_PawnHandles.Find(handle, PawnHandleKind::File));
++	if (!file)
++		LogError(amx, AMX_ERR_NATIVE, "Invalid or closed file handle %d", handle);
++	else if (file->AsValveFile() && !RequireValveFileSystem(amx))
++		return nullptr;
++	return file;
++}
++
+ // native read_dir(const dirname[], pos, output[], len, &outlen = 0);
+ static cell AMX_NATIVE_CALL read_dir(AMX *amx, cell *params)
+ {
+@@ -41,6 +76,16 @@ static cell AMX_NATIVE_CALL read_dir(AMX *amx, cell *params)
+ 			dir->NextEntry();
+ 		}
+ 
++#elif defined __ANDROID__
++
++		// Android API 21 has readdir but no seekdir/telldir. The native's
++		// returned position is a logical entry index on this platform.
++		for (cell i = 0; i < offset && dir->MoreFiles(); ++i)
++			dir->NextEntry();
++		if (offset == INT32_MAX)
++			return 0;
++		++offset;
++
+ #elif defined PLATFORM_POSIX
+ 
+ 		seekdir(dir->GetHandle(), offset);
+@@ -215,6 +260,8 @@ static cell AMX_NATIVE_CALL delete_file(AMX *amx, cell *params)
+ 
+ 	if (*params / sizeof(cell) >= 2 && params[2] > 0)
+ 	{
++		if (!RequireValveFileSystem(amx))
++			return 0;
+ 		const char* pathID = get_amxstring_null(amx, params[3], 1, length);
+ 
+ 		return ValveFile::Delete(file, pathID);
+@@ -231,6 +278,8 @@ static cell AMX_NATIVE_CALL file_exists(AMX *amx, cell *params)
+ 
+ 	if (*params / sizeof(cell) >= 2 && params[2] > 0)
+ 	{
++		if (!RequireValveFileSystem(amx))
++			return 0;
+ 		return g_FileSystem->FileExists(file);
+ 	}
+ 
+@@ -245,6 +294,8 @@ static cell AMX_NATIVE_CALL dir_exists(AMX *amx, cell *params)
+ 
+ 	if (*params / sizeof(cell) >= 2 && params[2] > 0)
+ 	{
++		if (!RequireValveFileSystem(amx))
++			return 0;
+ 		return g_FileSystem->IsDirectory(path);
+ 	}
+ 
+@@ -268,6 +319,8 @@ static cell AMX_NATIVE_CALL file_size(AMX *amx, cell *params)
+ 
+ 	if (numParams >= 3 && params[3] > 0)
+ 	{
++		if (!RequireValveFileSystem(amx))
++			return -1;
+ 		const char* pathID = get_amxstring_null(amx, params[4], 1, length);
+ 
+ 		fp = ValveFile::Open(path, "r", pathID);
+@@ -333,6 +386,8 @@ static cell AMX_NATIVE_CALL amx_fopen(AMX *amx, cell *params)
+ 
+ 	if (*params / sizeof(cell) >= 3 && params[3] > 0)
+ 	{
++		if (!RequireValveFileSystem(amx))
++			return 0;
+ 		const char* pathID = get_amxstring_null(amx, params[4], 2, length);
+ 
+ 		fp = ValveFile::Open(file, flags, pathID);
+@@ -347,7 +402,7 @@ static cell AMX_NATIVE_CALL amx_fopen(AMX *amx, cell *params)
+ 		return 0;
+ 	}
+ 
+-	return reinterpret_cast<cell>(fp);
++	return CreateFileHandle(amx, fp);
+ }
+ 
+ #define BLOCK_INT	4
+@@ -357,7 +412,7 @@ static cell AMX_NATIVE_CALL amx_fopen(AMX *amx, cell *params)
+ // native fwrite_blocks(file, const data[], blocks, mode);
+ static cell AMX_NATIVE_CALL amx_fwrite_blocks(AMX *amx, cell *params)
+ {
+-	FileObject* fp = reinterpret_cast<FileObject*>(params[1]);
++	FileObject* fp = GetFileHandle(amx, params[1]);
+ 
+ 	if (!fp)
+ 	{
+@@ -419,7 +474,7 @@ static cell AMX_NATIVE_CALL amx_fwrite_blocks(AMX *amx, cell *params)
+ // native fwrite(file, data, mode);
+ static cell AMX_NATIVE_CALL amx_fwrite(AMX *amx, cell *params)
+ {
+-	FileObject* fp = reinterpret_cast<FileObject*>(params[1]);
++	FileObject* fp = GetFileHandle(amx, params[1]);
+ 
+ 	if (!fp)
+ 	{
+@@ -454,7 +509,7 @@ static cell AMX_NATIVE_CALL amx_fwrite(AMX *amx, cell *params)
+ // native fwrite_raw(file, const stream[], blocksize, mode);
+ static cell AMX_NATIVE_CALL amx_fwrite_raw(AMX *amx, cell *params)
+ {
+-	FileObject* fp = reinterpret_cast<FileObject*>(params[1]);
++	FileObject* fp = GetFileHandle(amx, params[1]);
+ 
+ 	if (!fp)
+ 	{
+@@ -469,7 +524,7 @@ static cell AMX_NATIVE_CALL amx_fwrite_raw(AMX *amx, cell *params)
+ // native fread_raw(file, stream[], blocksize, blocks);
+ static cell AMX_NATIVE_CALL amx_fread_raw(AMX *amx, cell *params)
+ {
+-	FileObject* fp = reinterpret_cast<FileObject*>(params[1]);
++	FileObject* fp = GetFileHandle(amx, params[1]);
+ 
+ 	if (!fp)
+ 	{
+@@ -484,7 +539,7 @@ static cell AMX_NATIVE_CALL amx_fread_raw(AMX *amx, cell *params)
+ // native fread(file, &data, mode);
+ static cell AMX_NATIVE_CALL amx_fread(AMX *amx, cell *params)
+ {
+-	FileObject* fp = reinterpret_cast<FileObject*>(params[1]);
++	FileObject* fp = GetFileHandle(amx, params[1]);
+ 
+ 	if (!fp)
+ 	{
+@@ -524,7 +579,7 @@ static cell AMX_NATIVE_CALL amx_fread(AMX *amx, cell *params)
+ // native fread_blocks(file, data[], blocks, mode);
+ static cell AMX_NATIVE_CALL amx_fread_blocks(AMX *amx, cell *params)
+ {
+-	FileObject* fp = reinterpret_cast<FileObject*>(params[1]);
++	FileObject* fp = GetFileHandle(amx, params[1]);
+ 
+ 	if (!fp)
+ 	{
+@@ -588,7 +643,7 @@ static cell AMX_NATIVE_CALL amx_fread_blocks(AMX *amx, cell *params)
+ // native fputs(file, const text[], bool:null_term = false);
+ static cell AMX_NATIVE_CALL amx_fputs(AMX *amx, cell *params)
+ {
+-	FileObject* fp = reinterpret_cast<FileObject*>(params[1]);
++	FileObject* fp = GetFileHandle(amx, params[1]);
+ 
+ 	if (!fp)
+ 	{
+@@ -614,7 +669,7 @@ static cell AMX_NATIVE_CALL amx_fputs(AMX *amx, cell *params)
+ // native fgets(file, buffer[], maxlength);
+ static cell AMX_NATIVE_CALL amx_fgets(AMX *amx, cell *params)
+ {
+-	FileObject* fp = reinterpret_cast<FileObject*>(params[1]);
++	FileObject* fp = GetFileHandle(amx, params[1]);
+ 
+ 	if (!fp)
+ 	{
+@@ -632,7 +687,7 @@ static cell AMX_NATIVE_CALL amx_fgets(AMX *amx, cell *params)
+ // native fseek(file, position, start);
+ static cell AMX_NATIVE_CALL amx_fseek(AMX *amx, cell *params)
+ {
+-	FileObject* fp = reinterpret_cast<FileObject*>(params[1]);
++	FileObject* fp = GetFileHandle(amx, params[1]);
+ 
+ 	if (!fp)
+ 	{
+@@ -645,7 +700,7 @@ static cell AMX_NATIVE_CALL amx_fseek(AMX *amx, cell *params)
+ // native ftell(file);
+ static cell AMX_NATIVE_CALL amx_ftell(AMX *amx, cell *params)
+ {
+-	FileObject* fp = reinterpret_cast<FileObject*>(params[1]);
++	FileObject* fp = GetFileHandle(amx, params[1]);
+ 
+ 	if (!fp)
+ 	{
+@@ -658,7 +713,7 @@ static cell AMX_NATIVE_CALL amx_ftell(AMX *amx, cell *params)
+ // native fprintf(file, const fmt[], any:...);
+ static cell AMX_NATIVE_CALL amx_fprintf(AMX *amx, cell *params)
+ {
+-	FileObject* fp = reinterpret_cast<FileObject*>(params[1]);
++	FileObject* fp = GetFileHandle(amx, params[1]);
+ 
+ 	if (!fp)
+ 	{
+@@ -687,7 +742,7 @@ static cell AMX_NATIVE_CALL amx_fprintf(AMX *amx, cell *params)
+ // native feof(file);
+ static cell AMX_NATIVE_CALL amx_feof(AMX *amx, cell *params)
+ {
+-	FileObject* fp = reinterpret_cast<FileObject*>(params[1]);
++	FileObject* fp = GetFileHandle(amx, params[1]);
+ 
+ 	if (fp)
+ 	{
+@@ -700,13 +755,11 @@ static cell AMX_NATIVE_CALL amx_feof(AMX *amx, cell *params)
+ // native fclose(file);
+ static cell AMX_NATIVE_CALL amx_fclose(AMX *amx, cell *params)
+ {
+-	FileObject* fp = reinterpret_cast<FileObject*>(params[1]);
+-
+-	if (fp)
++	if (!g_PawnHandles.Remove(params[1], PawnHandleKind::File))
+ 	{
+-		fp->Close();
++		LogError(amx, AMX_ERR_NATIVE, "Invalid or closed file handle %d", params[1]);
++		return 0;
+ 	}
+-
+ 	return 1;
+ }
+ 
+@@ -748,6 +801,16 @@ struct DirectoryHandle
+ {
+ 	DirectoryHandle(CDirectory *handle_) : handle(handle_), valvefs(false) {}
+ 	DirectoryHandle(FileFindHandle_t handle_) : handle_vfs(handle_), valvefs(true) {}
++	~DirectoryHandle()
++	{
++		if (valvefs)
++		{
++			if (g_FileSystem)
++				g_FileSystem->FindClose(handle_vfs);
++		}
++		else
++			g_LibSys.CloseDirectory(handle);
++	}
+ 
+ 	union
+ 	{
+@@ -758,6 +821,22 @@ struct DirectoryHandle
+ 	bool valvefs;
+ };
+ 
++static void DestroyDirectoryHandle(void *pointer)
++{
++	delete static_cast<DirectoryHandle *>(pointer);
++}
++
++static cell CreateDirectoryHandle(AMX *amx, DirectoryHandle *directory)
++{
++	cell handle = g_PawnHandles.Create(directory, PawnHandleKind::Directory, amx, DestroyDirectoryHandle);
++	if (!handle)
++	{
++		delete directory;
++		LogError(amx, AMX_ERR_NATIVE, "Unable to allocate a directory handle");
++	}
++	return handle;
++}
++
+ // native open_dir(const dir[], firstfile[], length, &FileType:type = FileType_Unknown, bool:use_valve_fs=false, const valve_path_id[] = "GAME");
+ static cell AMX_NATIVE_CALL amx_open_dir(AMX *amx, cell *params)
+ {
+@@ -771,8 +850,10 @@ static cell AMX_NATIVE_CALL amx_open_dir(AMX *amx, cell *params)
+ 
+ 	size_t numParams = *params / sizeof(cell);
+ 
+-	if (numParams >= 4 && params[5] > 0)
++	if (numParams >= 5 && params[5] > 0)
+ 	{
++		if (!RequireValveFileSystem(amx))
++			return 0;
+ 		const char* wildcardedPath = g_LibSys.PathFormat("%s%s*", path, (path[length - 1] != '/' && path[length - 1] != '\\') ? "/" : "");
+ 		const char* pathID = get_amxstring_null(amx, params[6], 1, length);
+ 
+@@ -789,7 +870,7 @@ static cell AMX_NATIVE_CALL amx_open_dir(AMX *amx, cell *params)
+ 
+ 		*fileType = g_FileSystem->FindIsDirectory(handle) ? FileType_Directory : FileType_File;
+ 
+-		return reinterpret_cast<cell>(new DirectoryHandle(handle));
++		return CreateDirectoryHandle(amx, new DirectoryHandle(handle));
+ 	}
+ 
+ 	CDirectory* dir = g_LibSys.OpenDirectory(build_pathname("%s", path));
+@@ -808,40 +889,28 @@ static cell AMX_NATIVE_CALL amx_open_dir(AMX *amx, cell *params)
+ 	const char* entry = dir->GetEntryName();
+ 	set_amxstring_utf8(amx, params[2], entry, strlen(entry), params[3]);
+ 
+-	return reinterpret_cast<cell>(new DirectoryHandle(dir));
++	return CreateDirectoryHandle(amx, new DirectoryHandle(dir));
+ }
+ 
+ // native close_dir(dirh);
+ static cell AMX_NATIVE_CALL amx_close_dir(AMX *amx, cell *params)
+ {
+-	AutoPtr<DirectoryHandle> p(reinterpret_cast<DirectoryHandle*>(params[1]));
+-
+-	if (!p)
++	if (!g_PawnHandles.Remove(params[1], PawnHandleKind::Directory))
+ 	{
++		LogError(amx, AMX_ERR_NATIVE, "Invalid or closed directory handle %d", params[1]);
+ 		return 0;
+ 	}
+-
+-	if (p->valvefs)
+-	{
+-		FileFindHandle_t handle = p->handle_vfs;
+-		g_FileSystem->FindClose(handle);
+-	}
+-	else
+-	{
+-		CDirectory* handle = reinterpret_cast<CDirectory*>(p->handle);
+-		g_LibSys.CloseDirectory(handle);
+-	}
+-
+ 	return 1;
+ }
+ 
+ // native next_file(dirh, buffer[], length, &FileType:type = FileType_Unknown);
+ static cell AMX_NATIVE_CALL amx_get_dir(AMX *amx, cell *params)
+ {
+-	DirectoryHandle* p = reinterpret_cast<DirectoryHandle*>(params[1]);
++	DirectoryHandle* p = static_cast<DirectoryHandle*>(g_PawnHandles.Find(params[1], PawnHandleKind::Directory));
+ 
+ 	if (!p)
+ 	{
++		LogError(amx, AMX_ERR_NATIVE, "Invalid or closed directory handle %d", params[1]);
+ 		return 0;
+ 	}
+ 
+@@ -849,6 +918,8 @@ static cell AMX_NATIVE_CALL amx_get_dir(AMX *amx, cell *params)
+ 
+ 	if (p->valvefs)
+ 	{
++		if (!RequireValveFileSystem(amx))
++			return 0;
+ 		FileFindHandle_t handle = p->handle_vfs;
+ 
+ 		const char* entry = g_FileSystem->FindNext(handle);
+@@ -899,7 +970,7 @@ static cell AMX_NATIVE_CALL amx_get_dir(AMX *amx, cell *params)
+ //native fgetc(file);
+ static cell AMX_NATIVE_CALL amx_fgetc(AMX *amx, cell *params)
+ {
+-	FileObject* fp = reinterpret_cast<FileObject*>(params[1]);
++	FileObject* fp = GetFileHandle(amx, params[1]);
+ 
+ 	if (!fp)
+ 	{
+@@ -919,7 +990,7 @@ static cell AMX_NATIVE_CALL amx_fgetc(AMX *amx, cell *params)
+ //native fputc(file, data);
+ static cell AMX_NATIVE_CALL amx_fputc(AMX *amx, cell *params)
+ {
+-	FileObject* fp = reinterpret_cast<FileObject*>(params[1]);
++	FileObject* fp = GetFileHandle(amx, params[1]);
+ 
+ 	if (!fp)
+ 	{
+@@ -939,7 +1010,7 @@ static cell AMX_NATIVE_CALL amx_fputc(AMX *amx, cell *params)
+ //native ungetc(file, data);
+ static cell AMX_NATIVE_CALL amx_ungetc(AMX *amx, cell *params)
+ {
+-	FileObject* fp = reinterpret_cast<FileObject*>(params[1]);
++	FileObject* fp = GetFileHandle(amx, params[1]);
+ 
+ 	if (!fp)
+ 	{
+@@ -976,6 +1047,8 @@ static cell AMX_NATIVE_CALL amx_mkdir(AMX *amx, cell *params)
+ 
+ 	if (numParams >= 3 && params[3] > 0)
+ 	{
++		if (!RequireValveFileSystem(amx))
++			return -1;
+ 		const char* pathID = get_amxstring_null(amx, params[4], 1, length);
+ 
+ 		if (g_FileSystem->IsDirectory(path))
+@@ -1074,7 +1147,7 @@ static cell LoadFileForMe(AMX *amx, cell *params)
+ // native fflush(file);
+ static cell AMX_NATIVE_CALL amx_fflush(AMX *amx, cell *params)
+ {
+-	FileObject* fp = reinterpret_cast<FileObject*>(params[1]);
++	FileObject* fp = GetFileHandle(amx, params[1]);
+ 
+ 	if (fp)
+ 	{
+@@ -1139,7 +1212,7 @@ static cell SetFilePermissions(AMX *amx, cell *params)
+ template <typename T>
+ static cell File_ReadTyped(AMX *amx, cell *params)
+ {
+-	FileObject* fp = reinterpret_cast<FileObject*>(params[1]);
++	FileObject* fp = GetFileHandle(amx, params[1]);
+ 
+ 	if (!fp)
+ 	{
+@@ -1162,7 +1235,7 @@ static cell File_ReadTyped(AMX *amx, cell *params)
+ template <typename T>
+ static cell File_WriteTyped(AMX *amx, cell *params)
+ {
+-	FileObject* fp = reinterpret_cast<FileObject*>(params[1]);
++	FileObject* fp = GetFileHandle(amx, params[1]);
+ 
+ 	if (!fp)
+ 	{
+diff --git a/amxmodx/format.cpp b/amxmodx/format.cpp
+index 4c90515..2c8c594 100644
+--- a/amxmodx/format.cpp
++++ b/amxmodx/format.cpp
+@@ -8,6 +8,7 @@
+ //     https://alliedmods.net/amxmodx-license
+ 
+ #include "amxmodx.h"
++#include "datastructs.h"
+ #include "format.h"
+ #include "datastructs.h"
+ 
+@@ -190,7 +191,7 @@ void AddString(U **buf_p, size_t &maxlen, const S *string, int width, int prec)
+ 		size = maxlen;
+ 
+ 	/* If precision is provided, make sure we don't truncate a multi-byte character */
+-	if (prec >= size && (string[size - 1] & 1 << 7))
++	if (size > 0 && prec >= size && (string[size - 1] & 1 << 7))
+ 	{
+ 		size -= UTIL_CheckValidChar((cell *)string + size - 1);
+ 	}
+@@ -660,14 +661,18 @@ reswitch:
+ 		case 'a':
+ 			{
+ 				CHECK_ARGS(0);
+-				// %a is passed a pointer directly to a cell string.
+-				cell* ptr=reinterpret_cast<cell*>(*get_amxaddr(amx, params[arg]));
++				// %a receives an opaque reference, never a host address in a cell.
++				size_t stringCells = 0;
++				cell* ptr = ResolveArrayStringHandle(*get_amxaddr(amx, params[arg]), &stringCells);
+ 				if (!ptr)
+ 				{
+ 					LogError(amx, AMX_ERR_NATIVE, "Invalid vector string handle provided (%d)", *get_amxaddr(amx, params[arg]));
+ 					return 0;
+ 				}
+ 
++				int stringLimit = stringCells > INT32_MAX ? INT32_MAX : static_cast<int>(stringCells);
++				if (prec < 0 || prec > stringLimit)
++					prec = stringLimit;
+ 				AddString(&buf_p, llen, ptr, width, prec);
+ 				arg++;
+ 				break;
+diff --git a/amxmodx/gameconfigs.cpp b/amxmodx/gameconfigs.cpp
+index 2091163..a535f3f 100644
+--- a/amxmodx/gameconfigs.cpp
++++ b/amxmodx/gameconfigs.cpp
+@@ -10,6 +10,8 @@
+ #include "gameconfigs.h"
+ #include "amxmodx.h"
+ #include "CGameConfigs.h"
++#include <cstdint>
++#include <limits>
+ 
+ NativeHandle<GameConfigNative> GameConfigHandle;
+ 
+@@ -35,6 +37,7 @@ static cell AMX_NATIVE_CALL LoadGameConfigFile(AMX *amx, cell *params)
+ 
+ 	if (!configHandle)
+ 	{
++		ConfigManager.CloseGameConfigFile(config);
+ 		return 0;
+ 	}
+ 
+@@ -138,7 +141,17 @@ static cell AMX_NATIVE_CALL GameConfGetAddress(AMX *amx, cell *params)
+ 		return 0;
+ 	}
+ 
+-	return reinterpret_cast<cell>(value);
++	// This native promises a raw address to native extension modules. An
++	// opaque core handle would silently change that contract, so reject an
++	// address that the plugin's cell format cannot represent.
++	uintptr_t address = reinterpret_cast<uintptr_t>(value);
++	if (address > std::numeric_limits<ucell>::max())
++	{
++		LogError(amx, AMX_ERR_NATIVE,
++			"GameConfGetAddress cannot represent this native address in a 32-bit Pawn cell");
++		return 0;
++	}
++	return static_cast<cell>(static_cast<ucell>(address));
+ }
+ 
+ // native CloseGameConfigFile(&GameConfig:handle);
+diff --git a/amxmodx/meta_api.cpp b/amxmodx/meta_api.cpp
+index 3fa3267..2a983d1 100755
+--- a/amxmodx/meta_api.cpp
++++ b/amxmodx/meta_api.cpp
+@@ -34,6 +34,8 @@
+ #include "CoreConfig.h"
+ #include <resdk/mod_rehlds_api.h>
+ #include <amtl/am-utility.h>
++#include <string>
++#include "PawnHandles.h"
+ 
+ plugin_info_t Plugin_info =
+ {
+@@ -340,8 +342,42 @@ int	C_InconsistentFile(const edict_t *player, const char *filename, char *discon
+ 	RETURN_META_VALUE(MRES_IGNORED, FALSE);
+ }
+ 
++static const char *TruengLocalPath(const char *name)
++{
++	const char *root = getenv("TRUENG_AMXX_ROOT");
++	if (!root || root[0] != '/')
++		return nullptr;
++	struct Entry { const char *name; const char *suffix; std::string path; };
++	static Entry entries[] = {
++		{"amxx_basedir", "", {}}, {"amx_basedir", "", {}},
++		{"amxx_cfg", "/configs/core.ini", {}},
++		{"amxx_plugins", "/configs/plugins.ini", {}},
++		{"amxx_modules", "/configs/modules.ini", {}},
++		{"amxx_pluginsdir", "/plugins", {}}, {"amx_pluginsdir", "/plugins", {}},
++		{"amxx_modulesdir", "/modules", {}}, {"amx_modulesdir", "/modules", {}},
++		{"amxx_configsdir", "/configs", {}}, {"amx_configdir", "/configs", {}},
++		{"amxx_customdir", "/custom", {}},
++		{"amxx_datadir", "/data", {}}, {"amxmodx_datadir", "/data", {}},
++		{"amxx_logs", "/logs", {}}, {"amx_logdir", "/logs", {}},
++		{"amxx_vault", "/configs/vault.ini", {}},
++		{"amx_langdir", "/data/amxmod-lang", {}}
++	};
++	for (auto &entry : entries)
++	{
++		if (!strcmp(entry.name, name))
++		{
++			if (entry.path.empty())
++				entry.path = std::string(root) + entry.suffix;
++			return entry.path.c_str();
++		}
++	}
++	return nullptr;
++}
++
+ const char*	get_localinfo(const char* name, const char* def)
+ {
++	if (const char *path = TruengLocalPath(name))
++		return path;
+ 	const char* b = LOCALINFO((char*)name);
+ 
+ 	if (b == 0 || *b == 0)
+@@ -354,12 +390,7 @@ const char*	get_localinfo(const char* name, const char* def)
+ 
+ const char*	get_localinfo_r(const char *name, const char *def, char buffer[], size_t maxlength)
+ {
+-	const char* b = LOCALINFO((char*)name);
+-
+-	if (b == 0 || *b == 0)
+-	{
+-		SET_LOCALINFO((char*)name, (char*)(b = def));
+-	}
++	const char* b = get_localinfo(name, def);
+ 
+ 	ke::SafeSprintf(buffer, maxlength, "%s", b);
+ 
+@@ -791,6 +822,7 @@ void C_ServerDeactivate_Post()
+ 	g_vault.clear();
+ 	g_xvars.clear();
+ 	g_plugins.clear();
++	g_PawnHandles.Clear();
+ 	g_langMngr.Clear();
+ 
+ 	ArrayHandles.clear();
+@@ -1605,7 +1637,7 @@ void C_CvarValue2(const edict_t *pEdict, int requestId, const char *cvar, const
+ 	RETURN_META(MRES_HANDLED);
+ }
+ 
+-C_DLLEXPORT	int	Meta_Query(const char	*ifvers, plugin_info_t **pPlugInfo,	mutil_funcs_t *pMetaUtilFuncs)
++C_DLLEXPORT	int	Meta_Query(char	*ifvers, plugin_info_t **pPlugInfo,	mutil_funcs_t *pMetaUtilFuncs)
+ {
+ 	gpMetaUtilFuncs = pMetaUtilFuncs;
+ 	*pPlugInfo = &Plugin_info;
+@@ -1741,11 +1773,11 @@ C_DLLEXPORT	int	Meta_Attach(PLUG_LOADTIME now, META_FUNCTIONS *pFunctionTable, m
+ 		{
+ 			const char* raw = CommonConfig->GetKeyValue("EngineType");
+ 
+-			if (strcmp(raw, "HL25") == 0)
++			if (raw && strcmp(raw, "HL25") == 0)
+ 			{
+ 				g_EngineType = EngineType::HL25;
+ 			}
+-			else if (strcmp(raw, "Svengine") == 0)
++			else if (raw && strcmp(raw, "Svengine") == 0)
+ 			{
+ 				g_EngineType = EngineType::Svengine;
+ 			}
+@@ -1755,7 +1787,9 @@ C_DLLEXPORT	int	Meta_Attach(PLUG_LOADTIME now, META_FUNCTIONS *pFunctionTable, m
+ 			}
+ 
+ 			DropClientDetour = DETOUR_CREATE_STATIC_FIXED(SV_DropClient, address);
+-			g_isDropClientHookAvailable = true;
++			g_isDropClientHookAvailable = (DropClientDetour != nullptr);
++			if (!g_isDropClientHookAvailable)
++				AMXXLOG_Log("client_disconnected and client_remove forwards unavailable: this build cannot detour the engine function.");
+ 		}
+ 		else
+ 		{
+@@ -1767,6 +1801,8 @@ C_DLLEXPORT	int	Meta_Attach(PLUG_LOADTIME now, META_FUNCTIONS *pFunctionTable, m
+ 	g_CvarManager.CreateCvarHook();
+ 
+ 	GET_IFACE<IFileSystem>("filesystem_stdio", g_FileSystem, FILESYSTEM_INTERFACE_VERSION);
++	if (getenv("TRUENG_AMXX_ROOT"))
++		print_srvconsole("[Trueng] AMXX %s core attached; Pawn plugins load when a map starts.\n", AMXX_VERSION);
+ 
+ 	return (TRUE);
+ }
+@@ -1797,6 +1833,7 @@ C_DLLEXPORT	int	Meta_Detach(PLUG_LOADTIME now, PL_UNLOAD_REASON	reason)
+ 	g_vault.clear();
+ 	g_xvars.clear();
+ 	g_plugins.clear();
++	g_PawnHandles.Clear();
+ 	g_langMngr.Clear();
+ 
+ 	ArrayHandles.clear();
+@@ -1972,4 +2009,3 @@ C_DLLEXPORT int GetNewDLLFunctions(NEW_DLL_FUNCTIONS *pNewFunctionTable, int *in
+ 	return 1;
+ }
+ #endif
+- 
+\ No newline at end of file
+diff --git a/amxmodx/modules.cpp b/amxmodx/modules.cpp
+index 068b8d0..eefbca7 100755
+--- a/amxmodx/modules.cpp
++++ b/amxmodx/modules.cpp
+@@ -589,6 +589,7 @@ int unload_amxscript(AMX* amx, void** program)
+ 	}
+ 
+ 	char *prg = (char *)*program;
++	amx_Cleanup(amx);
+ 
+ 	if (!prg)
+ 		return AMX_ERR_NONE;
+@@ -690,14 +691,23 @@ void get_modname(char* buffer)
+ 	strcpy(buffer, g_mod_name.chars());
+ }
+ 
++static void FormatGamePath(char *buffer, size_t maxlen, const char *fmt, va_list args)
++{
++	char path[PLATFORM_MAX_PATH];
++	ke::path::FormatVa(path, sizeof(path), fmt, args);
++	if (path[0] == '/')
++		ke::path::Format(buffer, maxlen, "%s", path);
++	else
++		ke::path::Format(buffer, maxlen, "%s/%s", g_mod_name.chars(), path);
++}
++
+ char *build_pathname(const char *fmt, ...)
+ {
+ 	static char string[PLATFORM_MAX_PATH];
+-	auto len = ke::path::Format(string, sizeof(string), "%s/", g_mod_name.chars());
+ 
+ 	va_list argptr;
+ 	va_start(argptr, fmt);
+-	ke::path::FormatVa(&string[len], sizeof(string) - len, fmt, argptr);
++	FormatGamePath(string, sizeof(string), fmt, argptr);
+ 	va_end(argptr);
+ 
+ 	return string;
+@@ -705,11 +715,9 @@ char *build_pathname(const char *fmt, ...)
+ 
+ char *build_pathname_r(char *buffer, size_t maxlen, const char *fmt, ...)
+ {
+-	auto len = ke::path::Format(buffer, maxlen, "%s/", g_mod_name.chars());
+-
+ 	va_list argptr;
+ 	va_start(argptr, fmt);
+-	ke::path::FormatVa(&buffer[len], maxlen - len, fmt, argptr);
++	FormatGamePath(buffer, maxlen, fmt, argptr);
+ 	va_end (argptr);
+ 
+ 	return buffer;
+diff --git a/amxmodx/natives.cpp b/amxmodx/natives.cpp
+index d5ae1c7..d3e604e 100755
+--- a/amxmodx/natives.cpp
++++ b/amxmodx/natives.cpp
+@@ -67,7 +67,7 @@ int amxx_DynaCallback(int idx, AMX *amx, cell *params)
+ 
+ 	/* Save old values on ZE STACK */
+ 	AMX *pSaveCaller = g_pCaller;
+-	cell saveParams[CALLFUNC_MAXPARAMS];
++	cell saveParams[CALLFUNC_MAXPARAMS + 1];
+ 	regnative *pSaveNative = g_pCurNative;
+ 	int saveError = g_CurError;
+ 
+@@ -149,6 +149,27 @@ int amxx_DynaCallback(int idx, AMX *amx, cell *params)
+ 	return ret;
+ }
+ 
++#if AMX_PORTABLE_C
++// A regular host function replaces architecture-specific executable stubs.
++// amx_Callback records the caller's native index before entering this function.
++static cell AMX_NATIVE_CALL PortableDynaNative(AMX *amx, cell *params)
++{
++	char name[sNAMEMAX + 1];
++	int index = static_cast<int>(reinterpret_cast<intptr_t>(amx->usertags[UT_NATIVE]));
++	if (index >= 0 && amx_GetNative(amx, index, name) == AMX_ERR_NONE)
++	{
++		for (size_t i = 0; i < g_RegNatives.length(); ++i)
++		{
++			if (!strcmp(name, g_RegNatives[i]->name.chars()))
++				return amxx_DynaCallback(static_cast<int>(i), amx, params);
++		}
++	}
++	LogError(amx, AMX_ERR_NATIVE, "Dynamic native is no longer registered");
++	amx_RaiseError(amx, AMX_ERR_NATIVE);
++	return 0;
++}
++#endif
++
+ AMX_NATIVE_INFO *BuildNativeTable()
+ {
+ 	if (g_RegNatives.length() < 1)
+@@ -164,7 +185,11 @@ AMX_NATIVE_INFO *BuildNativeTable()
+ 	{
+ 		pNative = g_RegNatives[i];
+ 		info.name = pNative->name.chars();
++#if AMX_PORTABLE_C
++		info.func = PortableDynaNative;
++#else
+ 		info.func = (AMX_NATIVE)((void *)(pNative->pfn));
++#endif
+ 		pNatives[i] = info;
+ 	}
+ 	pNatives[g_RegNatives.length()].name = NULL;
+@@ -402,6 +427,11 @@ static cell AMX_NATIVE_CALL vdformat(AMX *amx, cell *params)
+ //I've no idea how he thought of this, but it's great.  No idea how well it works.
+ static cell AMX_NATIVE_CALL param_convert(AMX *amx, cell *params)
+ {
++#if AMX_PORTABLE_C
++	LogError(amx, AMX_ERR_NATIVE, "param_convert is unsupported by the portable Pawn interpreter; use style 0 dynamic natives");
++	amx_RaiseError(amx, AMX_ERR_NATIVE);
++	return 0;
++#else
+ 	if (!g_pCurNative || (g_pCurNative->amx != amx))
+ 	{
+ 		LogError(amx, AMX_ERR_NATIVE, "Not currently in a dynamic native");
+@@ -422,6 +452,7 @@ static cell AMX_NATIVE_CALL param_convert(AMX *amx, cell *params)
+ 	* (cell *)(data+(int)amx->frm+(p+2)*sizeof(cell)) -= (cell)data-(cell)realdata;
+ 
+ 	return 1;
++#endif
+ }
+ 
+ static cell AMX_NATIVE_CALL register_library(AMX *amx, cell *params)
+@@ -437,8 +468,17 @@ static cell AMX_NATIVE_CALL register_library(AMX *amx, cell *params)
+ //register_native(const name[], const handler[])
+ static cell AMX_NATIVE_CALL register_native(AMX *amx, cell *params)
+ {
++#if AMX_PORTABLE_C
++	if (params[3] != 0)
++	{
++		LogError(amx, AMX_ERR_NATIVE, "The portable interpreter supports style 0 dynamic natives only");
++		amx_RaiseError(amx, AMX_ERR_NATIVE);
++		return 0;
++	}
++#else
+ 	if (!g_Initialized)
+ 		amxx_DynaInit((void *)(amxx_DynaCallback));
++#endif
+ 
+ 	g_Initialized = true;
+ 
+@@ -457,6 +497,9 @@ static cell AMX_NATIVE_CALL register_native(AMX *amx, cell *params)
+ 	pNative->amx = amx;
+ 	pNative->func = idx;
+ 	
++#if AMX_PORTABLE_C
++	pNative->pfn = NULL;
++#else
+ 	//we'll apply a safety buffer too
+ 	//make our function
+ 	int size = amxx_DynaCodesize();
+@@ -476,6 +519,7 @@ static cell AMX_NATIVE_CALL register_native(AMX *amx, cell *params)
+ 	int id = (int)g_RegNatives.length();
+ 	
+ 	amxx_DynaMake(pNative->pfn, id);
++#endif
+ 	pNative->func = idx;
+ 	pNative->style = params[3];
+ 
+@@ -491,10 +535,12 @@ void ClearPluginLibraries()
+ 	ClearLibraries(LibSource_Plugin);
+ 	for (size_t i=0; i<g_RegNatives.length(); i++)
+ 	{
++#if !AMX_PORTABLE_C
+ #ifdef __linux__
+ 		munmap(g_RegNatives[i]->pfn, amxx_DynaCodesize() + 10);
+ #else
+ 		delete [] g_RegNatives[i]->pfn;
++#endif
+ #endif
+ 		delete g_RegNatives[i];
+ 	}
+diff --git a/amxmodx/optimizer.cpp b/amxmodx/optimizer.cpp
+index 98785f9..bc543c3 100644
+--- a/amxmodx/optimizer.cpp
++++ b/amxmodx/optimizer.cpp
+@@ -63,7 +63,7 @@ void OnBrowseRelocate(AMX *amx, cell *oplist, cell *cip)
+ 		new_opcodes[0] = op_trans_table[native];
+ 		new_opcodes[1] = OP_NOP;
+ 		codeptr -= sizeof(cell);
+-#if defined __GNUC__ || defined ASM32 || defined JIT
++#if !AMX_PORTABLE_C && (defined __GNUC__ || defined ASM32 || defined JIT)
+ 		*(cell *)codeptr = oplist[new_opcodes[0]];
+ 		*(cell *)(codeptr + sizeof(cell)) = oplist[new_opcodes[1]];
+ #else
+@@ -108,12 +108,12 @@ void _Setup_Optimizer_Stage2(AMX *amx, cell *oplist, cell *cip)
+ 	}
+ 	if (g_opt_level & 2)
+ 	{
+-#if !defined AMD64
++#if !AMX_PORTABLE_C && !defined AMD64
+ 		if (amxx_CpuSupport())
+ 		{
+ #endif
+ 			FIND_NATIVE("floatcmp", N_Float_Cmp);
+-#if !defined AMD64
++#if !AMX_PORTABLE_C && !defined AMD64
+ 		} else {
+ 			g_opt_level &= ~(2);
+ 		}
+diff --git a/public/engine_strucs.h b/public/engine_strucs.h
+index 474ed50..36d9ef4 100644
+--- a/public/engine_strucs.h
++++ b/public/engine_strucs.h
+@@ -69,11 +69,13 @@
+ #define NET_MAX_PAYLOAD_HL25   		5990
+ #define NET_MAX_PAYLOAD_SVENGINE 	65487
+ 
++#if !defined(TRUENG_METAMOD_SDK)
+ typedef enum sv_delta_s
+ {
+ 	sv_packet_nodelta,
+ 	sv_packet_delta,
+ } sv_delta_t;
++#endif
+ 
+ typedef enum netsrc_s
+ {
+@@ -793,6 +795,7 @@ typedef struct client_s_svengine
+ 
+ using cvar_callback_t = void (*)(const char *pszNewValue);
+ 
++#if !defined(TRUENG_METAMOD_SDK)
+ struct cvar_listener_t
+ {
+ 	cvar_listener_t(const char *var_name, cvar_callback_t handler) :
+@@ -801,7 +804,7 @@ struct cvar_listener_t
+ 	cvar_callback_t func;
+ 	const char      *name;
+ };
++#endif
+ 
+ 
+ #endif //_ENGINE_STRUCTS_H_
+- 
+\ No newline at end of file
+diff --git a/public/memtools/CDetour/detours.cpp b/public/memtools/CDetour/detours.cpp
+index 7b94881..6f0cdb8 100644
+--- a/public/memtools/CDetour/detours.cpp
++++ b/public/memtools/CDetour/detours.cpp
+@@ -30,7 +30,9 @@
+ */
+ 
+ #include "detours.h"
++#if !defined(__ANDROID__) && (defined(__i386__) || defined(_M_IX86))
+ #include "asm/asm.h"
++#endif
+ 
+ //ISourcePawnEngine *CDetourManager::spengine = NULL;
+ //IGameConfig *CDetourManager::gameconf = NULL;
+@@ -134,6 +136,12 @@ bool CDetour::IsEnabled()
+ 
+ bool CDetour::CreateDetour()
+ {
++#if defined(__ANDROID__) || (!defined(__i386__) && !defined(_M_IX86))
++	// This backend and the supplied gamedata target IA-32 HLDS internals.
++	// Xash's private engine layouts are not that ABI, including on Android x86.
++	// Report unsupported instead of installing an unverified private hook.
++	return false;
++#else
+ 	/*if (signame != NULL && !gameconf->GetMemSig(signame, &detour_address))
+ 	{
+ 		g_pSM->LogError(myself, "Could not locate %s - Disabling detour", signame);
+@@ -195,6 +203,7 @@ jit_rewind:
+ 	*trampoline = detour_trampoline;
+ 
+ 	return true;
++#endif
+ }
+ 
+ void CDetour::DeleteDetour()
+@@ -214,7 +223,7 @@ void CDetour::DeleteDetour()
+ 
+ void CDetour::EnableDetour()
+ {
+-	if (!detoured)
++	if (enabled && !detoured)
+ 	{
+ 		DoGatePatch((unsigned char *)detour_address, &detour_callback);
+ 		detoured = true;
+diff --git a/public/memtools/MemoryUtils.cpp b/public/memtools/MemoryUtils.cpp
+index da15bce..ac1f052 100644
+--- a/public/memtools/MemoryUtils.cpp
++++ b/public/memtools/MemoryUtils.cpp
+@@ -32,6 +32,7 @@
+ #include <stdarg.h> // va_start, etc.
+ 
+ #if defined(__linux__)
++	#include <dlfcn.h>
+ 	#include <fcntl.h>
+ 	#include <link.h>
+ 	#include <sys/mman.h>
+@@ -127,11 +128,15 @@ void *MemoryUtils::FindPattern(const void *libPtr, const char *pattern, size_t l
+ 	{
+ 		return NULL;
+ 	}
++	if (len == 0 || len > lib.memorySize)
++	{
++		return NULL;
++	}
+ 
+ 	ptr = reinterpret_cast<char *>(lib.baseAddress);
+ 	end = ptr + lib.memorySize - len;
+ 
+-	while (ptr < end)
++	while (ptr <= end)
+ 	{
+ 		found = true;
+ 		for (register size_t i = 0; i < len; i++)
+@@ -158,6 +163,13 @@ void *MemoryUtils::ResolveSymbol(void *handle, const char *symbol)
+ 
+ 	return GetProcAddress((HMODULE)handle, symbol);
+ 	
++#elif defined(__ANDROID__)
++
++	// Bionic's dlopen handle is opaque and is not a glibc link_map. Public
++	// symbols are available through dlsym; missing private symbols must fail
++	// cleanly rather than dereference an implementation-specific handle.
++	return dlsym(handle, symbol);
++
+ #elif defined(__linux__)
+ 
+ 	void *addr = dlsym(handle, symbol);
+@@ -502,6 +514,49 @@ bool MemoryUtils::GetLibraryInfo(const void *libPtr, DynLibInfo &lib)
+ 	/* Finally, we can do this */
+ 	lib.memorySize = opt->SizeOfImage;
+ 
++#elif defined(__ANDROID__)
++
++	struct Search
++	{
++		uintptr_t address;
++		DynLibInfo *result;
++		bool found;
++	} search = { reinterpret_cast<uintptr_t>(libPtr), &lib, false };
++
++	// dl_iterate_phdr exposes native-width program headers on both ARM32 and
++	// ARM64 and does not depend on Bionic's private dlopen-handle layout.
++	dl_iterate_phdr([](dl_phdr_info *info, size_t, void *opaque) -> int {
++		Search *search = static_cast<Search *>(opaque);
++		bool contains = false;
++		for (ElfW(Half) i = 0; i < info->dlpi_phnum; ++i)
++		{
++			const ElfW(Phdr) &segment = info->dlpi_phdr[i];
++			if (segment.p_type != PT_LOAD)
++				continue;
++			uintptr_t begin = info->dlpi_addr + segment.p_vaddr;
++			if (search->address >= begin && search->address - begin < segment.p_memsz)
++			{
++				contains = true;
++				break;
++			}
++		}
++		if (!contains)
++			return 0;
++		for (ElfW(Half) i = 0; i < info->dlpi_phnum; ++i)
++		{
++			const ElfW(Phdr) &segment = info->dlpi_phdr[i];
++			if (segment.p_type == PT_LOAD && (segment.p_flags & (PF_R | PF_X)) == (PF_R | PF_X))
++			{
++				search->result->baseAddress = reinterpret_cast<void *>(info->dlpi_addr + segment.p_vaddr);
++				search->result->memorySize = segment.p_memsz;
++				search->found = true;
++				break;
++			}
++		}
++		return 1;
++	}, &search);
++	return search.found;
++
+ #elif defined(__linux__)
+ 
+ 	Dl_info info;
+@@ -725,4 +780,4 @@ size_t MemoryUtils::Format(char *buffer, size_t maxlength, const char *fmt, ...)
+ 	}
+ 
+ 	return len;
+-}
+\ No newline at end of file
++}

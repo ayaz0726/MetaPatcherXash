@@ -1,87 +1,99 @@
 # Trueng Xash3D — Android
 
-Bu proje, Xash3D FWGS motorunu, CS16Client bileşenlerini ve Metamod-FWGS'yi tek
-Android APK'sında birleştirir. **Mevcut aşama Metamod deneme sürümüdür; AMX Mod X
-henüz dahil değildir.** Sonraki AMXX uyarlamasının hedef sürümü **1.10.0.5488**'dir.
+Bu proje Xash3D FWGS, CS16Client, Metamod-FWGS ve **AMX Mod X 1.10.0.5488**
+çekirdeğini tek Android APK'sında birleştirir. Mevcut sürüm, standart **32 bit
+Pawn hücreleri** kullanan iki küçük eklentiyle AMXX çekirdeğini sınamak içindir.
 
-Önceki birleşik CS16Client APK'sında CS 1.6'nın Redmi Pad 2 / Android 16 üzerinde
-çalıştığı kullanıcı tarafından doğrulandı. Metamod'un üç Android mimarisi için
-native derleme ve ABI kontrolleri tamamlandı. APK sonucu ilgili GitHub Actions
-çalışmasından, Metamod ile yerel oyun ise tablette ayrıca doğrulanır.
+Önceki APK'larda CS 1.6'nın Redmi Pad 2 / Android 16 üzerinde açıldığı ve
+Metamod sürümünün görüldüğü kullanıcı tarafından doğrulandı. AMXX çekirdeği üç
+Android mimarisi için derlendi; yeni sürümün tablette harita açılışı ve eklenti
+sonucu aşağıdaki testle doğrulanmalıdır.
 
 ## Hangi uygulama derleniyor?
 
 | GitHub Actions iş akışı | Çıktı |
 | --- | --- |
-| **Build Xash3D Android Engine** (`xash3d-android.yml`) | Xash3D, CS16Client ve Metamod deneme APK'sı |
+| **Build Xash3D Android Engine** (`xash3d-android.yml`) | Xash3D + CS16Client + Metamod + AMXX 5488 deneme APK'sı |
 | **Build Android APK** (`android-apk.yml`) | İlk klasör seçme/prototip arayüzü; oyun motoru içermez |
 
 Oyun için **Build Xash3D Android Engine** iş akışını kullan.
-İş akışı başarıyla tamamlandığında **Trueng-Xash3D-Metamod** artifact'ini indirip
-ZIP'i aç; kurulacak dosya yine `xash3d-fwgs-android.apk` adındadır.
+[Güncel iş akışı sonuçlarında](https://github.com/ayaz0726/MetaPatcherXash/actions/workflows/xash3d-android.yml)
+kurmak istediğin commit'in başarılı çalışmasını seç. **Trueng-Xash3D-AMXX-5488**
+artifact'ini indirip ZIP'i aç; APK adı `xash3d-fwgs-android.apk` olarak kalır.
 
 | Özellik | Bu deneme sürümü |
 | --- | --- |
 | Tablette görünen uygulama adı | `Trueng Xash3D (Test)` |
 | Paket kimliği | `su.xash.engine.test` |
-| Sürüm adı | `0.21-trueng-metamod-12203a9` |
+| Sürüm adı | `0.21-trueng-amxx5488-12203a9` |
+| AMXX çekirdeği | `1.10.0.5488`, C yorumlayıcı, 32 bit Pawn hücreleri |
 
 Önceki Trueng continuous derlemesinin paket kimliği ve debug imzası korunur.
-Mevcut `valve` ve `cstrike` oyun dosyaları kullanıcı tarafından sağlanır.
-Bu depo ticari oyun dosyalarını içermez.
+Mevcut `valve` ve `cstrike` oyun dosyaları kullanıcı tarafından sağlanır;
+bu depo ticari oyun dosyalarını içermez.
 
-## Tablette Metamod testi
+## Tablette AMXX testi
 
-1. Uygulamada mevcut `xash` oyun klasörünü seç ve **Counter-Strike 1.6**'yı aç.
-2. **New Game** ile bir harita başlat; oyuna girildiğini kontrol et.
-3. Uygulamadan çıktıktan sonra `xash/trueng-metamod.log` dosyasını aç veya paylaş.
+1. Mevcut `xash` oyun klasörünü seç ve **Counter-Strike 1.6**'yı aç.
+2. **New Game** ile bir haritaya gir ve birkaç saniye bekle. Deneme eklentisi
+   kontrolleri harita başladıktan sonra otomatik çalıştırır.
+3. Uygulamadan çıktıktan sonra `xash/trueng-amxx.log` dosyasını aç veya paylaş.
    Farklı bir oyun kökü seçtiysen günlük o köktedir.
-4. YaPB açıkken günlükte bot eklentisinin `RUN` durumunu kontrol et; botları
-   kapatıp yerel oyunu yeniden dene. Her denemenin günlüğünü yeniden açmadan
-   önce sakla; normal yeni başlatmada aynı günlük dosyası yenilenir.
+4. Günlükte şu başlangıca sahip satırı ara:
 
-`meta version` ve `meta list` komutları otomatik çalıştırılır. Günlükteki
-`[Trueng] Metamod loader initialized; plugin status follows.` satırı yükleyicinin
-başlatıldığını gösterir; haritanın açılması ve eklenti durumu ayrıca kontrol edilir.
-Ekran görüntüsü yerine günlük dosyası yeterlidir.
+```text
+TRUENG_AMXX_SMOKE PASS core=1.10.0.5488 cellbits=32
+```
 
-Ayrıntılar: [Metamod entegrasyonu ve test adımları](native/METAMOD_INTEGRATION.md).
+`PASS` yalnızca deneme kontrolleri tamamlanırsa yazılır. `FAIL step=...`, bir
+native hatası veya uygulamanın kapanması durumunda günlükteki ayrıntı incelenir.
+AMXX sürümünün veya `plugin initialized` satırının görünmesi tek başına bu
+kontrollerin geçtiği anlamına gelmez.
 
-## CS16Client ve Metamod entegrasyonu
+Konsoldan ayrıca `amxx version`, `meta list`, `amxx plugins` ve harita açıldıktan
+sonra `trueng_amxx_test` çalıştırılabilir. Beklenen iki Pawn eklentisi **Trueng
+Native Provider** ve **Trueng AMXX Smoke**'tur. Ekran görüntüsü gerekmez; günlük
+metni yeterlidir. Her denemenin günlüğünü sonraki açılıştan önce sakla, çünkü
+normal yeni süreç başlangıcında aynı dosya yenilenir.
 
-CS istemcisi, CS menüsü, ReGameDLL ve YaPB botları motor APK'sına paketlenir.
-Half-Life ile CS kütüphanelerinin çakışmasını önlemek için CS istemci/menü
-çıktıları ayrı adlarla derlenir. Oyun listesindeki `cstrike` seçimi bu bileşenleri
-uygulamanın kendi paketinden yükler. Bu sürümde sunucu Metamod üzerinden
-başlatılır; Metamod gerçek ReGameDLL'i, bot ayarı açıksa YaPB eklentisini yükler.
-Başlatıcının ürettiği Metamod ayarları uygulamanın özel dizininde tutulur.
+## Bu aşamanın kapsamı
 
-Derleme ve kaynak yapısı: [CS16 entegrasyonu](native/CS16_INTEGRATION.md).
+İlk hedef AMXX çekirdeği, iki test eklentisi ve mevcut oyunla birlikte
+çalışmalarıdır. Dosya/cvar tanıtıcıları, dizi metinleri, forward argümanları ve
+VM native adresleri 64 bit Android işaretçilerini 32 bit Pawn hücresine
+sıkıştırmadan taşır. Testler cvar ve dosya işlemlerini, dizi/trie verisini,
+forward çağrılarını, float/özyineleme işlemlerini ve eklentiler arası style 0
+native çağrısını kapsar.
 
-## AMXX durumu
+AMXX dosyaları uygulamanın özel dizinine hazırlanır. **Kullanıcının kendi
+`.amxx` eklentilerini içe aktarması için arayüz ve ek AMXX native modülleri henüz
+bu aşamanın parçası değildir.** JIT kullanılmaz; style 1 dinamik native'ler
+hata verir. Özel HLDS bellek kancalarına bağımlı özellikler tüm Android
+mimarilerinde kapalıdır; normal cvar kaydı ve get/set işlemleri kullanılabilir.
 
-**AMX Mod X 1.10.0.5488 henüz bu APK'ya eklenmedi.** Metamod cihaz testi
-tamamlandıktan sonra AMXX çekirdeği ve küçük bir `.amxx` deneme eklentisiyle
-ayrı doğrulama yapılacaktır. AMXX modülleri ve mevcut Pawn eklentileri için
-Android uyumluluğu bu aşamada doğrulanmış değildir.
+Derleme, sınırlar ve testlerin ayrıntıları:
 
-Aşamalar: [Native entegrasyon durumu](native/INTEGRATION_STATUS.md).
+- [AMXX 1.10.0.5488 entegrasyonu](native/AMXX_INTEGRATION.md)
+- [CS16Client entegrasyonu](native/CS16_INTEGRATION.md)
+- [Metamod entegrasyonu](native/METAMOD_INTEGRATION.md)
+- [Native entegrasyon durumu](native/INTEGRATION_STATUS.md)
 
 ## Kaynakları alma
 
 ```bash
-git clone --branch trueng/metamod-android --recursive https://github.com/ayaz0726/MetaPatcherXash.git
+git clone --branch trueng/amxx-5488-android --recursive https://github.com/ayaz0726/MetaPatcherXash.git
 ```
 
-Var olan bir çalışma kopyasında alt depoları tamamlamak için:
+Var olan çalışma kopyasında:
 
 ```bash
 git submodule update --init --recursive
 ```
 
-Xash3D kaynak değişiklikleri `scripts/trueng/xash3d-cs16.patch`, Metamod
-değişiklikleri `scripts/trueng/metamod-android.patch` içinde tutulur. Derleme
-betikleri bu yamaları kayıtlı alt depo sürümlerine uygular.
+Xash3D, Metamod, AMXX ve AMTL değişiklikleri ana depodaki
+`scripts/trueng/` yamalarında tutulur. Derleme betikleri bunları kayıtlı kaynak
+sürümlerine uygular. AMXX kaynağı resmî 1.10.0.5488 commit'ine sabittir;
+Android uyarlaması ve test derlemesi bu kaynak üzerine eklenir.
 
 ## Kaynak projeler
 
