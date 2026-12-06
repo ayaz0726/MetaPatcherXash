@@ -17,6 +17,29 @@ Run [Build REAL FWGS and CS16Client APKs](.github/workflows/real-game-apks.yml) 
 
 The `app/` project is a 2 MB interface prototype with folder scanning and two product flavors. It **does not** contain the native game engine. Its workflow `UI PROTOTYPES ONLY` is now manual-only so future pushes do not confuse its outputs with real games.
 
+## Viexa AMXX 1.9 first-run installer (experimental)
+
+The real **Viexa Xash3D FWGS** APK now injects a Kotlin first-run installer from
+[`android/viexa-installer/ViexaAddonsInstaller.kt`](android/viexa-installer/ViexaAddonsInstaller.kt).
+A **Viexa: AMXX 1.9 kurulumu** entry also appears in its toolbar.
+
+The installer requests two explicit selections: (1) the original `addons.zip`
+from the tested metaX setup and (2) the game root containing `valve/` and `cstrike/`.
+It verifies the ZIP against its known SHA-256, extracts to a temporary directory
+under `cstrike/`, checks required ARM64 Metamod/AMXX files, then moves it to
+`cstrike/addons/` if and only if `addons/` does not already exist. It never
+replaces an existing setup or game libraries. This is **assisted installation**,
+not completely silent/bundled installation; users must still choose the ZIP
+because proprietary or third-party user-submitted addon binaries are not hosted
+in the public repository.
+
+**Important:** This feature installs the addon directory only. It does not
+configure the engine's game-DLL-to-Metamod handoff, compile Zombie Plague's
+missing `.amxx` file or guarantee `meta list`/ZP success. The correct
+engine/game DLL loading route and real Android integration testing remain
+pending. FWGS owns the shared `xash/cstrike/` game directory; the separate
+CS16Client APK is not intended to install addons a second time.
+
 ## Metamod / AMXX / Zombie Plague integration
 
 Native sources for the engine and client are **not automatically** a working Metamod/AMXX installation. An external tested addon layout and a compatible engine DLL loading configuration are also required.
