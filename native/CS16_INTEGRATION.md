@@ -70,9 +70,11 @@ uygulamanın özel dizinine atomik olarak kopyalar. Dosya sistemi arşivi yalnı
 `cstrike` için, motor kaynaklarının üstünde ve kullanıcının oyun dosyalarının
 altında öncelikle bağlar. `valve` veya `cstrike` dizinine kurulum dosyası yazılmaz.
 
-Paket kimliği ve mevcut debug imza yapılandırması korunur. Uygulama adı
-**Trueng Xash3D** olur. Standart FWGS güncelleyicisi bu özel derlemeyi tekrar
-standart motor APK'sıyla değiştirmemesi için kapalıdır.
+Paket kimliği ve mevcut debug imza yapılandırması korunur. CI'nın continuous
+derlemesi, bu varyantın kaynakları nedeniyle tablette **Xash3D FWGS (Test)**
+adıyla görünür; sürüm adı `0.21-trueng-cs16-12203a9` olur. Standart FWGS
+güncelleyicisi bu özel derlemeyi tekrar standart motor APK'sıyla değiştirmemesi
+için kapalıdır.
 
 ## Doğrulama ve cihaz testi
 
