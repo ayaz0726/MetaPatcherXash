@@ -1,55 +1,35 @@
-name: Build two Android APK prototypes
+name: UI PROTOTYPES ONLY - not playable games
 
 on:
   workflow_dispatch:
-  push:
-    branches: [ main, master ]
 
 permissions:
   contents: read
 
 jobs:
   build-prototypes:
-    name: Build FWGS + CS16Client shells
+    name: UI shells for developer testing ONLY
     runs-on: ubuntu-latest
     timeout-minutes: 30
-
     steps:
-      - name: Checkout source
-        uses: actions/checkout@v4
-
-      - name: Set up JDK 17
-        uses: actions/setup-java@v4
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
-
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v4
-
-      - name: Install Android SDK packages
-        run: sdkmanager "platforms;android-35" "build-tools;35.0.0"
-
-      - name: Set up Gradle 8.9
-        uses: gradle/actions/setup-gradle@v4
+      - uses: android-actions/setup-android@v4
+      - run: sdkmanager "platforms;android-35" "build-tools;35.0.0"
+      - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
-
-      - name: Build both prototype variants
-        run: gradle --no-daemon :app:assembleFwgsDebug :app:assembleCs16clientDebug
-
-      - name: Upload FWGS prototype APK
-        uses: actions/upload-artifact@v4
+      - run: gradle --no-daemon :app:assembleFwgsDebug :app:assembleCs16clientDebug
+      - uses: actions/upload-artifact@v4
         with:
-          name: Trueng-Xash3D-FWGS-prototype
+          name: DEV-UI-ONLY-FWGS-2MB
           path: app/build/outputs/apk/fwgs/debug/app-fwgs-debug.apk
           if-no-files-found: error
-          retention-days: 14
-
-      - name: Upload CS16Client prototype APK
-        uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v4
         with:
-          name: Trueng-CS16Client-prototype
+          name: DEV-UI-ONLY-CS16CLIENT-2MB
           path: app/build/outputs/apk/cs16client/debug/app-cs16client-debug.apk
           if-no-files-found: error
-          retention-days: 14
