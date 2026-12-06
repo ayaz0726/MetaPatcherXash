@@ -39,8 +39,8 @@ jobs:
             CFLAGS="-DLINUX -DENABLE_BINRELOC -DNO_MAIN -DPAWNC_DLL -DHAVE_STDINT_H -fno-strict-aliasing -m32 -O2 -fPIC -fcommon" \
             LINK="-shared -m32 -lm -ldl -lpthread"
           make -C /tmp/amxx-182/compiler/amxxpc all CPP=g++ \
-            CFLAGS="-DLINUX -DAMX_ANSIONLY -DHAVE_STDINT_H -fno-strict-aliasing -m32 -O2 -fcommon" \
-            LINK="-m32 -lz -lm -ldl"
+            CFLAGS="-DLINUX -DAMX_ANSIONLY -DHAVE_STDINT_H -fno-strict-aliasing -m32 -O2 -fcommon -fno-pie" \
+            LINK="-m32 -no-pie -lz -lm -ldl"
           cp /tmp/amxx-182/compiler/libpc300/Release/amxxpc32.so /tmp/amxx-182/compiler/amxxpc/Release/
           file /tmp/amxx-182/compiler/amxxpc/Release/amxxpc /tmp/amxx-182/compiler/amxxpc/Release/amxxpc32.so
       - name: Compile a stock CS 1.6 plugin with original 1.8.2
