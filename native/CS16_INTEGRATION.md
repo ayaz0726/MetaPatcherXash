@@ -1,11 +1,15 @@
 # Trueng: Xash3D ve CS16Client aynı APK içinde
 
-Bu değişiklik CS16Client'in istemci, menü, ReGameDLL ve YaPB bileşenlerini mevcut
-Xash3D Android APK'sına ekler. Hedef ilk cihaz testi, Redmi Pad 2 üzerinde mevcut
-`valve` ve `cstrike` oyun dosyalarıyla CS 1.6 açılmasıdır.
+Bu entegrasyon CS16Client'in istemci, menü, ReGameDLL ve YaPB bileşenlerini
+Xash3D Android APK'sına ekler. Önceki birleşik APK'da CS 1.6'nın mevcut `valve`
+ve `cstrike` oyun dosyalarıyla Redmi Pad 2 / Android 16 üzerinde çalıştığı
+kullanıcı tarafından doğrulandı.
 
-Metamod ve AMX Mod X bu aşamada dahil değildir. AMXX 1.10.0.5488 uyarlaması,
-yerel CS oyunu doğrulandıktan sonraki ayrı geliştirme aşamasıdır.
+Güncel aşama aynı APK'ya Metamod-FWGS eklenmesidir. Metamod'un native derleme
+kontrolleri tamamlandı; yeni APK'nın CI sonucu ve Android çalışma testi ayrı
+doğrulama aşamalarıdır. AMX Mod X **1.10.0.5488** henüz dahil değildir.
+[Metamod entegrasyonu](METAMOD_INTEGRATION.md) sunucu yükleme yolunu ve test
+kayıtlarını açıklar.
 
 ## Derleme
 
@@ -19,11 +23,13 @@ değildir.
 2. `scripts/trueng/prepare_engine.py` ile Xash3D değişikliklerini uygular.
 3. Mevcut Xash3D betiğiyle Android SDK, NDK ve diğer bağımlılıkları hazırlar.
 4. `scripts/trueng/build_cs16_android.sh` ile CS16Client'i derler.
-5. Xash3D'nin mevcut Gradle/Waf derlemesiyle tek APK oluşturur.
-6. `scripts/trueng/verify_apk.py` ile gerekli oyun kütüphanelerinin, ABI'lerin ve
-   CS ek kaynak arşivinin APK'da bulunduğunu doğrular.
+5. `scripts/trueng/build_metamod_android.sh` ile kayıtlı Metamod kaynağına Android
+   yamasını uygular ve Metamod'u aynı ABI'ler için derler.
+6. Xash3D'nin mevcut Gradle/Waf derlemesiyle tek APK oluşturur.
+7. `scripts/trueng/verify_apk.py` ile gerekli oyun ve Metamod kütüphanelerinin,
+   ELF mimarilerinin ve CS ek kaynak arşivinin APK'da bulunduğunu doğrular.
 
-Çıktı: **Trueng-Xash3D-Android** artifact'i içindeki
+Başarılı iş akışının çıktısı: **Trueng-Xash3D-Metamod** artifact'i içindeki
 `xash3d-fwgs-android.apk`.
 
 ### Yerel Linux derlemesi
@@ -34,21 +40,22 @@ kökünde:
 ```bash
 python3 scripts/trueng/prepare_engine.py
 bash scripts/trueng/build_cs16_android.sh
+bash scripts/trueng/build_metamod_android.sh
 ```
 
 Ardından Xash3D'nin mevcut `scripts/gha/build_android.sh` betiği kendi kaynak
 dizininde ve `GITHUB_WORKSPACE` o dizini gösterecek şekilde çalıştırılır.
 
-Varsayılan mimariler `armeabi-v7a`, `arm64-v8a` ve `x86`; tüm CS bileşenleri
+Varsayılan mimariler `armeabi-v7a`, `arm64-v8a` ve `x86`; CS ve Metamod bileşenleri
 motorla aynı NDK 29.0.14206865 ve Android API 21 tabanıyla derlenir.
 `TRUENG_ABIS`, `TRUENG_JOBS`, `TRUENG_ANDROID_NDK` ve `TRUENG_CMAKE` değişkenleri
 yerel derlemeyi uyarlamak için kullanılabilir. APK'da motorun sunduğu her ABI
-için CS kütüphaneleri de bulunmalıdır.
+için CS ve Metamod kütüphaneleri de bulunmalıdır.
 
 ## Nasıl çalışır?
 
 CS16Client ayrı bir Android uygulaması olarak Gradle projesine eklenmez.
-CMake ile üretilen dört native kütüphane Xash3D'nin `jniLibs` dizinine eklenir.
+CMake ile üretilen dört CS kütüphanesi Xash3D'nin `jniLibs` dizinine eklenir.
 
 Half-Life ve CS'nin istemci dosya adları çakıştığı için CS hedeflerinin gerçek
 çıktı adları değiştirilir:
@@ -62,19 +69,22 @@ Half-Life ve CS'nin istemci dosya adları çakıştığı için CS hedeflerinin 
 
 Oyun listesinden `cstrike` seçildiğinde başlatıcı bu dört kütüphaneyi kendi
 paketinde bulur ve `-clientlib @trueng_csclient -menulib @trueng_csmenu`
-parametrelerini kullanır. Bot ayarına göre `-dll @yapb` veya `-dll @cs` seçilir.
+parametrelerini kullanır. Güncel deneme sürümünde `-dll @metamod` seçilir;
+Metamod gerçek CS oyun sunucusunu yükler. YaPB bot ayarı açıksa YaPB, Metamod
+eklentisi olarak yüklenir. Metamod eksikse hazırlık aşaması açıklayıcı hata verir.
 Diğer oyunlar mevcut başlatma yolunu kullanır.
 
 CS ek kaynakları `assets/trueng/cs16-extras.pk3` içinde tutulur. Başlatıcı arşivi
 uygulamanın özel dizinine atomik olarak kopyalar. Dosya sistemi arşivi yalnızca
 `cstrike` için, motor kaynaklarının üstünde ve kullanıcının oyun dosyalarının
-altında öncelikle bağlar. `valve` veya `cstrike` dizinine kurulum dosyası yazılmaz.
+altında öncelikle bağlar. Başlatıcının CS arşivi ve ürettiği Metamod ayarları
+uygulamanın özel dizinindedir; oyun verisi klasörlerine kurulum ayarı yazılmaz.
 
 Paket kimliği ve mevcut debug imza yapılandırması korunur. CI'nın continuous
-derlemesi, bu varyantın kaynakları nedeniyle tablette **Xash3D FWGS (Test)**
-adıyla görünür; sürüm adı `0.21-trueng-cs16-12203a9` olur. Standart FWGS
-güncelleyicisi bu özel derlemeyi tekrar standart motor APK'sıyla değiştirmemesi
-için kapalıdır.
+derlemesi tablette **Trueng Xash3D (Test)** adıyla görünür; sürüm adı
+`0.21-trueng-metamod-12203a9` olur. Paket kimliği `su.xash.engine.test` kalır.
+Standart FWGS güncelleyicisi bu özel derlemeyi tekrar standart motor APK'sıyla
+değiştirmemesi için kapalıdır.
 
 ## Doğrulama ve cihaz testi
 
@@ -82,13 +92,20 @@ Kaynak yaması, kayıtlı Xash3D sürümünün temiz kopyasına uygulanabilmelid
 `prepare_engine.py` farklı bir kaynak düzeninde sessizce dosya değiştirmek
 yerine açıklayıcı hata verir; tamamen uygulanmış yamayı da tanır.
 
-Paket kontrolü Android'de oyunun çalıştığını kanıtlamaz. Kurulumdan sonra:
+Önceki CS16 APK'sı için kullanıcıdan çalışma doğrulaması alındı. Yeni Metamod
+sürümünde kurulumdan sonra:
 
 1. Oyun klasörü olarak mevcut `xash` dizinini seç.
 2. **Counter-Strike 1.6** seç: ayrı CS16Client indirme isteği gelmemeli.
 3. Ana menüye gir ve **New Game** ile bir harita aç.
-4. YaPB açık ve kapalıyken yerel oyun oluşturmayı kontrol et.
-5. Uygulamadan çıkıp Half-Life'ı aç; mevcut oyunun ve menüsünün çalıştığını doğrula.
+4. `xash/trueng-metamod.log` içindeki Metamod sürümünü, gerçek GameDLL yolunu ve
+   eklenti listesini kontrol et. Seçilen oyun kökü farklıysa günlük o dizindedir.
+5. YaPB açık ve kapalıyken yerel oyun oluşturmayı kontrol et; açıkken eklenti
+   listesinde YaPB'nin `RUN` durumunu ve oyunda botların çalışmasını doğrula.
+6. Uygulamadan çıkıp Half-Life'ı aç; mevcut oyunun ve menüsünün çalıştığını doğrula.
 
-Bir sorun olursa oyunun başlatma günlüğü veya uygulamanın çökme kaydı gerekir.
-Oyun verileri kullanıcı tarafından sağlanır; bu depo ticari oyun dosyaları içermez.
+Günlük normal yeni başlatmada yenilendiği için her denemenin kaydını sonraki
+başlatmadan önce sakla. Bir sorun olursa bu günlük veya uygulamanın çökme kaydı
+incelenir. Native derleme ve paket kontrolünden sonra Android çalışma testi
+ayrıca tamamlanmalıdır. Oyun verileri kullanıcı tarafından sağlanır; bu depo
+ticari oyun dosyaları içermez.

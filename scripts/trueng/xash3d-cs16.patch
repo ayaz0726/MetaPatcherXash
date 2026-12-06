@@ -1,5 +1,5 @@
 diff --git a/android/app/build.gradle.kts b/android/app/build.gradle.kts
-index 119c66e..afb3867 100644
+index 119c66e..f521a6c 100644
 --- a/android/app/build.gradle.kts
 +++ b/android/app/build.gradle.kts
 @@ -15,7 +15,7 @@ extensions.configure<ApplicationExtension> {
@@ -7,7 +7,7 @@ index 119c66e..afb3867 100644
  	defaultConfig {
  		applicationId = "su.xash.engine"
 -		versionName = "0.21-" + getGitHash()
-+		versionName = "0.21-trueng-cs16-" + getGitHash()
++		versionName = "0.21-trueng-metamod-" + getGitHash()
  		versionCode = getBuildNum()
  		minSdk = 21
  		targetSdk = 35
@@ -20,12 +20,25 @@ index 119c66e..afb3867 100644
  			signingConfig = signingConfigs.getByName("androidDebugKey")
  		}
  	}
+diff --git a/android/app/src/continuous/res/values/strings.xml b/android/app/src/continuous/res/values/strings.xml
+index fa9fca0..f219973 100644
+--- a/android/app/src/continuous/res/values/strings.xml
++++ b/android/app/src/continuous/res/values/strings.xml
+@@ -1,5 +1,5 @@
+ <?xml version="1.0" encoding="utf-8"?>
+ <resources>
+-    <string name="app_name" translatable="false">Xash3D FWGS (Test)</string>
++    <string name="app_name" translatable="false">Trueng Xash3D (Test)</string>
+     <string name="authority" translatable="false">su.xash.engine.test.documents</string>
+-</resources>
+\ No newline at end of file
++</resources>
 diff --git a/android/app/src/main/java/su/xash/engine/model/BundledCS16.kt b/android/app/src/main/java/su/xash/engine/model/BundledCS16.kt
 new file mode 100644
-index 0000000..e9b5f81
+index 0000000..8198ab1
 --- /dev/null
 +++ b/android/app/src/main/java/su/xash/engine/model/BundledCS16.kt
-@@ -0,0 +1,81 @@
+@@ -0,0 +1,150 @@
 +package su.xash.engine.model
 +
 +import android.content.Context
@@ -39,44 +52,60 @@ index 0000000..e9b5f81
 +import kotlinx.coroutines.launch
 +import kotlinx.coroutines.withContext
 +import java.io.File
++import java.io.FileOutputStream
 +import java.io.IOException
 +import java.util.concurrent.atomic.AtomicBoolean
 +
 +internal object BundledCS16 {
 +	const val EXTRAS_ENV = "XASH3D_BUNDLED_GAME_EXTRAS"
++	private const val METAMOD_CONFIG_ENV = "TRUENG_METAMOD_CONFIG"
++	private const val METAMOD_PLUGINS_ENV = "TRUENG_METAMOD_PLUGINS"
 +	private const val EXTRAS_ASSET = "trueng/cs16-extras.pk3"
 +	private const val CLIENT_PREFIX = "libtrueng_csclient"
 +	private const val TAG = "BundledCS16"
 +	private val launchInProgress = AtomicBoolean(false)
 +
-+	fun isAvailable(ctx: Context): Boolean {
++	data class LaunchConfiguration(val nativeLibraryDir: String, val environment: Array<String>)
++
++	private data class NativeLibraries(val directory: File, val suffix: String) {
++		fun file(prefix: String) = File(directory, prefix + suffix)
++	}
++
++	private class PreparationException(message: String) : IOException(message)
++
++	fun isAvailable(ctx: Context): Boolean = findLibraries(ctx) != null
++
++	private fun findLibraries(ctx: Context): NativeLibraries? {
 +		// Android selects this directory for the ABI of this application process.
 +		val directory = File(ctx.applicationInfo.nativeLibraryDir)
 +		val client = directory.list()?.singleOrNull {
 +			it.startsWith("${CLIENT_PREFIX}_android_") && it.endsWith(".so")
-+		} ?: return false
++		} ?: return null
 +		val suffix = client.removePrefix(CLIENT_PREFIX)
-+		return arrayOf(CLIENT_PREFIX, "libtrueng_csmenu", "libcs", "libyapb").all {
-+			val library = File(directory, it + suffix)
++		val libraries = NativeLibraries(directory, suffix)
++		val complete = arrayOf(CLIENT_PREFIX, "libtrueng_csmenu", "libcs", "libyapb").all {
++			val library = libraries.file(it)
 +			library.isFile && library.length() > 0
 +		}
++		return libraries.takeIf { complete }
 +	}
 +
-+	fun launch(ctx: Context, launchWithExtras: (File) -> Unit) {
++	fun launch(ctx: Context, enableYaPBBots: Boolean, launchPrepared: (LaunchConfiguration) -> Unit) {
 +		// Prevent a second tap from copying or launching the same game concurrently.
 +		if (!launchInProgress.compareAndSet(false, true)) return
 +		val application = ctx.applicationContext
 +		CoroutineScope(Dispatchers.Main + SupervisorJob()).launch {
 +			try {
-+				val extras = withContext(Dispatchers.IO) { copyExtras(application) }
-+				launchWithExtras(extras)
++				val configuration = withContext(Dispatchers.IO) { prepareLaunch(application, enableYaPBBots) }
++				launchPrepared(configuration)
 +			} catch (e: CancellationException) {
 +				throw e
 +			} catch (e: Exception) {
 +				Log.e(TAG, "Unable to launch bundled Counter-Strike", e)
 +				Toast.makeText(
 +					application,
-+					"Could not prepare Counter-Strike. Check free storage and reinstall this APK if the problem continues.",
++					if (e is PreparationException) e.message else
++						"Could not prepare Counter-Strike. Check free storage and reinstall this APK if the problem continues.",
 +					Toast.LENGTH_LONG
 +				).show()
 +			} finally {
@@ -85,21 +114,74 @@ index 0000000..e9b5f81
 +		}
 +	}
 +
-+	private fun copyExtras(ctx: Context): File {
-+		val directory = File(ctx.filesDir, "trueng")
++	private fun prepareLaunch(ctx: Context, enableYaPBBots: Boolean): LaunchConfiguration {
++		val libraries = findLibraries(ctx) ?: throw PreparationException(
++			"The Counter-Strike libraries are incomplete. Reinstall the complete Trueng APK."
++		)
++		val metamod = libraries.file("libmetamod")
++		if (!metamod.isFile || metamod.length() == 0L) {
++			throw PreparationException(
++				"Metamod is missing from this APK. Install the complete Trueng Metamod test APK."
++			)
++		}
++
++		val extras = copyExtras(ctx)
++		val directory = File(ctx.filesDir, "trueng/metamod")
++		ensureDirectory(directory)
++		val config = File(directory, "config.ini")
++		val plugins = File(directory, "plugins.ini")
++		val gameDll = libraries.file("libcs")
++		val botDll = libraries.file("libyapb")
++
++		// These files are private to this APK; the user's cstrike/addons stays intact.
++		writeTextAtomically(config, "; Generated by Trueng for this installation.\ngamedll ${gameDll.absolutePath}\n")
++		val pluginText = if (enableYaPBBots) {
++			"; YaPB is loaded through Metamod.\nlinux ${botDll.absolutePath}\n"
++		} else {
++			"; No Metamod plugins enabled.\n"
++		}
++		writeTextAtomically(plugins, pluginText)
++		Log.i(TAG, "Prepared Metamod: game=${gameDll.name}, YaPB=$enableYaPBBots")
++
++		return LaunchConfiguration(
++			libraries.directory.absolutePath,
++			arrayOf(
++				EXTRAS_ENV, extras.absolutePath,
++				METAMOD_CONFIG_ENV, config.absolutePath,
++				METAMOD_PLUGINS_ENV, plugins.absolutePath
++			)
++		)
++	}
++
++	private fun ensureDirectory(directory: File) {
 +		if (!directory.isDirectory && !directory.mkdirs()) {
 +			throw IOException("Cannot create the Counter-Strike data directory")
 +		}
-+		val archive = File(directory, "cs16-extras.pk3")
-+		val atomic = AtomicFile(archive)
++	}
++
++	private fun writeTextAtomically(file: File, text: String) {
++		writeAtomically(file) { output -> output.write(text.toByteArray(Charsets.UTF_8)) }
++	}
++
++	private fun writeAtomically(file: File, write: (FileOutputStream) -> Unit) {
++		val atomic = AtomicFile(file)
 +		val output = atomic.startWrite()
 +		try {
-+			// Copy each launch so an APK update cannot reuse an older extras archive.
-+			ctx.assets.open(EXTRAS_ASSET).use { input -> input.copyTo(output) }
++			write(output)
 +			atomic.finishWrite(output)
 +		} catch (e: Throwable) {
 +			atomic.failWrite(output)
 +			throw e
++		}
++	}
++
++	private fun copyExtras(ctx: Context): File {
++		val directory = File(ctx.filesDir, "trueng")
++		ensureDirectory(directory)
++		val archive = File(directory, "cs16-extras.pk3")
++		writeAtomically(archive) { output ->
++			// Copy each launch so an APK update cannot reuse an older extras archive.
++			ctx.assets.open(EXTRAS_ASSET).use { input -> input.copyTo(output) }
 +		}
 +		if (!archive.isFile || archive.length() == 0L) {
 +			throw IOException("The bundled Counter-Strike archive is empty")
@@ -108,28 +190,29 @@ index 0000000..e9b5f81
 +	}
 +}
 diff --git a/android/app/src/main/java/su/xash/engine/model/Game.kt b/android/app/src/main/java/su/xash/engine/model/Game.kt
-index 79039cb..d6a0d11 100644
+index 79039cb..19fee16 100644
 --- a/android/app/src/main/java/su/xash/engine/model/Game.kt
 +++ b/android/app/src/main/java/su/xash/engine/model/Game.kt
-@@ -83,6 +83,7 @@ class Game(val ctx: Context, val basedir: File, val gameInfoFile: File, previous
+@@ -83,6 +83,8 @@ class Game(val ctx: Context, val basedir: File, val gameInfoFile: File, previous
  
  	fun startEngine(ctx: Context) {
  		val packageNames = getPackageNamesForGameDir(basedir.name)
 +		val bundledCS16 = basedir.name.equals("cstrike", ignoreCase = true) && BundledCS16.isAvailable(ctx)
++		val enableYaPBBots = pref.getBoolean("enable_yapb_bots", true)
  		var externalGame = false
  		var commandLineArgs = ""
  
-@@ -95,13 +96,32 @@ class Game(val ctx: Context, val basedir: File, val gameInfoFile: File, previous
+@@ -93,15 +95,35 @@ class Game(val ctx: Context, val basedir: File, val gameInfoFile: File, previous
+ 			if (packageNames.contains("su.xash.engine")) {
+ 				commandLineArgs += "-dll @hl "
  			} else if (packageNames.contains("su.xash.cs16client")) {
- 				if (pref.getBoolean("enable_yapb_bots", true)) {
+-				if (pref.getBoolean("enable_yapb_bots", true)) {
++				if (bundledCS16) {
++					commandLineArgs += "-dll @metamod -clientlib @trueng_csclient -menulib @trueng_csmenu -log trueng-metamod.log "
++				} else if (enableYaPBBots) {
  					commandLineArgs += "-dll @yapb "
-+				} else if (bundledCS16) {
-+					commandLineArgs += "-dll @cs "
  				}
 -				externalGame = true
-+				if (bundledCS16) {
-+					commandLineArgs += "-clientlib @trueng_csclient -menulib @trueng_csmenu "
-+				}
 +				externalGame = !bundledCS16
  			}
  		}
@@ -137,14 +220,18 @@ index 79039cb..d6a0d11 100644
  		commandLineArgs += pref.getString("arguments", "-console -log") ?: ""
  
 +		if (bundledCS16) {
++			val tokens = commandLineArgs.split(Regex("\\s+"))
++			if ("-console" !in tokens) commandLineArgs += " -console"
++			// SV_Init loads the GameDLL before startup '+' commands are executed.
++			commandLineArgs += " +meta version +meta list"
 +			val args = commandLineArgs
-+			BundledCS16.launch(ctx) { extras ->
++			BundledCS16.launch(ctx, enableYaPBBots) { configuration ->
 +				launchEngine(
 +					ctx,
 +					args,
 +					packageName = ctx.packageName,
-+					gameLibDir = ctx.applicationInfo.nativeLibraryDir,
-+					environment = arrayOf(BundledCS16.EXTRAS_ENV, extras.absolutePath)
++					gameLibDir = configuration.nativeLibraryDir,
++					environment = configuration.environment
 +				)
 +			}
 +			return
@@ -153,7 +240,7 @@ index 79039cb..d6a0d11 100644
  		if (externalGame && packageNames != null) {
  			var packageName: String? = null
  			var gameLibDir: String? = null
-@@ -189,7 +209,8 @@ class Game(val ctx: Context, val basedir: File, val gameInfoFile: File, previous
+@@ -189,7 +211,8 @@ class Game(val ctx: Context, val basedir: File, val gameInfoFile: File, previous
  		ctx: Context,
  		commandLineArgs: String,
  		packageName: String? = null,
@@ -163,7 +250,7 @@ index 79039cb..d6a0d11 100644
  	) {
  		ctx.startActivity(Intent(ctx, XashActivity::class.java).apply {
  			flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK
-@@ -201,6 +222,7 @@ class Game(val ctx: Context, val basedir: File, val gameInfoFile: File, previous
+@@ -201,6 +224,7 @@ class Game(val ctx: Context, val basedir: File, val gameInfoFile: File, previous
  
  			if (gameLibDir != null) putExtra("gamelibdir", gameLibDir)
  			if (packageName != null) putExtra("package", packageName)

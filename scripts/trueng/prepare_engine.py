@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Apply the reviewed Xash3D overlay without committing inside its submodule."""
+"""Apply the reviewed Xash3D launcher overlay without editing the submodule history."""
 
 import argparse
 from pathlib import Path
@@ -29,12 +29,14 @@ def main() -> int:
         sys.exit(f"Missing integration patch: {PATCH}")
     if not (ROOT / "native/cs16-client/CMakeLists.txt").is_file():
         sys.exit("CS16Client sources are missing. Initialize native/cs16-client first.")
+    if not (ROOT / "native/metamod/CMakeLists.txt").is_file():
+        sys.exit("Metamod sources are missing. Initialize native/metamod first.")
 
     check = git("apply", "--check", str(PATCH))
     if check.returncode:
         applied = git("apply", "--reverse", "--check", str(PATCH))
         if applied.returncode == 0:
-            print("Trueng CS16Client overlay is already applied.")
+            print("Trueng CS16Client/Metamod launcher overlay is already applied.")
             return 0
         print(check.stderr, file=sys.stderr)
         sys.exit(
@@ -43,14 +45,14 @@ def main() -> int:
         )
 
     if args.check:
-        print("Trueng CS16Client overlay applies cleanly.")
+        print("Trueng CS16Client/Metamod launcher overlay applies cleanly.")
         return 0
 
     result = git("apply", str(PATCH))
     if result.returncode:
         print(result.stderr, file=sys.stderr)
         return result.returncode
-    print("Applied Trueng CS16Client launcher, asset mounting and build settings.")
+    print("Applied Trueng CS16Client/Metamod launcher, asset mounting and build settings.")
     return 0
 
 

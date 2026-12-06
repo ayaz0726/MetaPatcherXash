@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check that a Trueng APK really contains both engines' game libraries."""
+"""Check the combined game libraries and Metamod in a Trueng test APK."""
 
 import argparse
 import io
@@ -49,6 +49,7 @@ def verify(apk: Path, abis: list[str]) -> None:
                 f"libtrueng_csmenu_android_{suffix}.so",
                 f"libcs_android_{suffix}.so",
                 f"libyapb_android_{suffix}.so",
+                f"libmetamod_android_{suffix}.so",
             ]
             for library in required:
                 path = directory + library
@@ -63,7 +64,7 @@ def verify(apk: Path, abis: list[str]) -> None:
                 kind, actual_machine = struct.unpack_from("<HH", header, 16)
                 if kind != 3 or actual_machine != machine:
                     raise ValueError(f"Wrong native library type or architecture: {path}")
-            print(f"Verified Half-Life and Counter-Strike libraries: {abi}")
+            print(f"Verified Half-Life, Counter-Strike and Metamod libraries: {abi}")
 
         # A normal CS menu under this name could override Half-Life's menu lookup.
         for abi, (suffix, _, _) in ABIS.items():

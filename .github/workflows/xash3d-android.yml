@@ -12,7 +12,7 @@ permissions:
 
 jobs:
   build-xash3d:
-    name: Build Trueng Xash3D and CS16Client APK
+    name: Build Trueng Xash3D, CS16Client and Metamod APK
     runs-on: ubuntu-latest
     timeout-minutes: 120
 
@@ -28,7 +28,7 @@ jobs:
         with:
           submodules: recursive
 
-      - name: Apply the bundled CS16Client launcher changes
+      - name: Apply the bundled game launcher changes
         run: python3 scripts/trueng/prepare_engine.py
 
       - name: Install Xash3D Android dependencies
@@ -40,19 +40,22 @@ jobs:
       - name: Build CS16Client for the engine APK
         run: bash scripts/trueng/build_cs16_android.sh
 
+      - name: Build Metamod for the engine APK
+        run: bash scripts/trueng/build_metamod_android.sh
+
       - name: Build Xash3D Android APK
         working-directory: native/xash3d
         run: |
           export GITHUB_WORKSPACE="$PWD"
           bash scripts/gha/build_android.sh
 
-      - name: Verify bundled game libraries and extras
+      - name: Verify game libraries, Metamod and extras
         run: python3 scripts/trueng/verify_apk.py native/xash3d/artifacts/xash3d-fwgs-android.apk
 
       - name: Upload Xash3D APK
         uses: actions/upload-artifact@v7
         with:
-          name: Trueng-Xash3D-Android
+          name: Trueng-Xash3D-Metamod
           path: native/xash3d/artifacts/*
           if-no-files-found: error
           retention-days: 14
