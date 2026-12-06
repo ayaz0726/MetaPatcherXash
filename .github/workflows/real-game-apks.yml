@@ -85,6 +85,9 @@ jobs:
           p='native/xash3d/artifacts/xash3d-fwgs-android.apk'
           with ZipFile(p) as z:
               assert 'com.viexa.xash3d.test'.encode('utf-16le') in z.read('AndroidManifest.xml'), 'Viexa engine appId missing'
+              resources = z.read('resources.arsc')
+              label = 'Viexa Xash3D FWGS'
+              assert label.encode('utf-8') in resources or label.encode('utf-16le') in resources, 'Viexa engine label was overridden by continuous resources'
           PY
           if ! grep -a -q 'AMX Mod X support enabled, metamod at' /tmp/viexa-libxash.so; then
             echo 'ERROR: AMXX server loader hook missing from compiled engine'
