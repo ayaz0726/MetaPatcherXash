@@ -87,7 +87,7 @@ uygulamanın özel dizinindedir; oyun verisi klasörlerine kurulum ayarı yazıl
 
 Paket kimliği ve mevcut debug imza yapılandırması korunur. CI'nın continuous
 derlemesi tablette **Trueng Xash3D (Test)** adıyla görünür; sürüm adı
-`0.21-trueng-amxx5488-12203a9` olur. Paket kimliği `su.xash.engine.test` kalır.
+`0.21-trueng-amxx5488-fix1-12203a9` olur. Paket kimliği `su.xash.engine.test` kalır.
 Standart FWGS güncelleyicisi bu özel derlemeyi tekrar standart motor APK'sıyla
 değiştirmemesi için kapalıdır.
 

@@ -6,7 +6,9 @@ Pawn hücreleri** kullanan iki küçük eklentiyle AMXX çekirdeğini sınamak i
 
 Önceki APK'larda CS 1.6'nın Redmi Pad 2 / Android 16 üzerinde açıldığı ve
 Metamod sürümünün görüldüğü kullanıcı tarafından doğrulandı. AMXX çekirdeği üç
-Android mimarisi için derlendi; yeni sürümün tablette harita açılışı ve eklenti
+Android mimarisi için derlendi. İlk AMXX paketinde CS seçilirken görülen
+çökme, başlangıç ayarlarını okuyan metin ayrıştırıcısındaki 64 bit indeks
+hesabına kadar izlendi. `fix1` bu hesabı düzeltir. Yeni sürümün tablette açılışı ve eklenti
 sonucu aşağıdaki testle doğrulanmalıdır.
 
 ## Hangi uygulama derleniyor?
@@ -25,7 +27,7 @@ artifact'ini indirip ZIP'i aç; APK adı `xash3d-fwgs-android.apk` olarak kalır
 | --- | --- |
 | Tablette görünen uygulama adı | `Trueng Xash3D (Test)` |
 | Paket kimliği | `su.xash.engine.test` |
-| Sürüm adı | `0.21-trueng-amxx5488-12203a9` |
+| Sürüm adı | `0.21-trueng-amxx5488-fix1-12203a9` |
 | AMXX çekirdeği | `1.10.0.5488`, C yorumlayıcı, 32 bit Pawn hücreleri |
 
 Önceki Trueng continuous derlemesinin paket kimliği ve debug imzası korunur.

@@ -1,5 +1,5 @@
 diff --git a/android/app/build.gradle.kts b/android/app/build.gradle.kts
-index 119c66e..59ddb25 100644
+index 119c66e..7b793c2 100644
 --- a/android/app/build.gradle.kts
 +++ b/android/app/build.gradle.kts
 @@ -15,7 +15,7 @@ extensions.configure<ApplicationExtension> {
@@ -7,7 +7,7 @@ index 119c66e..59ddb25 100644
  	defaultConfig {
  		applicationId = "su.xash.engine"
 -		versionName = "0.21-" + getGitHash()
-+		versionName = "0.21-trueng-amxx5488-" + getGitHash()
++		versionName = "0.21-trueng-amxx5488-fix1-" + getGitHash()
  		versionCode = getBuildNum()
  		minSdk = 21
  		targetSdk = 35

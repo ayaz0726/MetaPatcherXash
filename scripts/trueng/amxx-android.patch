@@ -128,6 +128,23 @@ index c1fb593..b44290a 100755
  	unload_amxscript(&amx, &code);
  }
  
+diff --git a/amxmodx/CTextParsers.cpp b/amxmodx/CTextParsers.cpp
+index 2e7a83c..ef3abaf 100644
+--- a/amxmodx/CTextParsers.cpp
++++ b/amxmodx/CTextParsers.cpp
+@@ -458,8 +458,10 @@ SMCError TextParsers::ParseStream_SMC(void *stream,
+ 			{
+ 				if (in_quote)
+ 				{
+-					/* If i was 0, we could have reparsed, so make sure there's no buffer underrun */
+-					if ((&parse_point[i] != in_buf) && c == '"' && parse_point[i - 1] != '\\')
++					/* A refill may leave i == 0 with parse_point inside the buffer.
++					 * Subtract from the current pointer so unsigned i cannot wrap. */
++					const char *current = &parse_point[i];
++					if (current != in_buf && c == '"' && current[-1] != '\\')
+ 					{
+ 						/* If we reached a quote in an ignore phase,
+ 						* we're staging a string and we must rotate it out.
 diff --git a/amxmodx/CoreConfig.cpp b/amxmodx/CoreConfig.cpp
 index 6014842..2e49ae1 100644
 --- a/amxmodx/CoreConfig.cpp

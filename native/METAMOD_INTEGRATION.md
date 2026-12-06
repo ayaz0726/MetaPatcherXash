@@ -126,7 +126,7 @@ başlatma ve oyun testi tamamlanmalıdır.
 ## Günlük ve cihaz testi
 
 1. Başarılı CI çıktısından `xash3d-fwgs-android.apk` dosyasını kur. Uygulama adı
-   **Trueng Xash3D (Test)**, sürüm adı `0.21-trueng-amxx5488-12203a9` olmalıdır.
+   **Trueng Xash3D (Test)**, sürüm adı `0.21-trueng-amxx5488-fix1-12203a9` olmalıdır.
    Önceki Trueng continuous derlemesinin `su.xash.engine.test` paket kimliği ve
    debug imzası korunur.
 2. Mevcut oyun kökünü seç, **Counter-Strike 1.6**'yı aç ve **New Game** ile bir

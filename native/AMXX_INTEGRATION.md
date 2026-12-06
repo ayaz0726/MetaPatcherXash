@@ -22,7 +22,7 @@ betiği kaynak commit'lerini denetler; uyuşmayan çalışma kopyasını sessizc
 
 İş akışı **Build Xash3D Android Engine**, artifact **Trueng-Xash3D-AMXX-5488**,
 APK dosyası `xash3d-fwgs-android.apk` adındadır. Uygulama **Trueng Xash3D (Test)**
-olarak görünür; sürümü `0.21-trueng-amxx5488-12203a9` olur. Paket kimliği
+olarak görünür; sürümü `0.21-trueng-amxx5488-fix1-12203a9` olur. Paket kimliği
 `su.xash.engine.test` ve önceki Trueng continuous debug imzası korunur.
 Güncel CI sonucu için [aynı commit'in iş akışı kaydı](https://github.com/ayaz0726/MetaPatcherXash/actions/workflows/xash3d-android.yml)
 kontrol edilir.
@@ -154,6 +154,23 @@ ayrıca test edilir. Şu özellikler bu sürümde sınırlıdır:
 | Valve `filesystem_stdio` istekleri | Arayüz bulunmadığında açık hata; standart dosya yolunu kullanmak gerekir |
 | `GameConfGetAddress` ile 32 bit hücreye sığmayan ham adres | Kesilmiş veya sahte adres vermek yerine native hatası |
 | Ek AMXX modülleri ve rastgele mevcut eklentiler | Paketlenmedi; modül ve native bağımlılıkları ayrı port/doğrulama gerektirir |
+
+## CS açılışındaki çökme için fix1
+
+İlk AMXX paketinin cihaz kaydı, CS seçilirken `Meta_Attach` içinden çağrılan
+`TextParsers::ParseStream_SMC` işlevinde çöktüğünü gösterdi. Okunan dosya,
+APK ile gelen 82.825 baytlık `common.games/master.games.txt` idi. Tampon yeniden
+doldurulurken sıfır olabilen işaretsiz indeksin bir eksiği kullanılıyordu.
+64 bit sistemde bu hesap, saklanan önceki karakter yerine uzak bir bellek
+adresine erişiyordu.
+
+Düzeltme mevcut sınır kontrolünü korur ve önceki karakteri doğrudan geçerli
+karakter işaretçisine göre okur. Hatanın dosyadaki tampon geçişi kaynak üzerinden
+incelendi; bu değişiklik için ayrı bir host ayrıştırıcı çalıştırma testi
+tamamlanmadı. Mevcut VM/handle testleri bu başlangıç ayrıştırma yolunu kapsamaz.
+Android derleme ve APK kontrollerine ek olarak, cihazda CS menüsünün açılması
+ve ardından harita içindeki iki deneme eklentisi aşağıdaki adımlarla
+doğrulanmalıdır.
 
 ## Tablette test adımları
 
