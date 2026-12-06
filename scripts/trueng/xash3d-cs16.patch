@@ -1,5 +1,5 @@
 diff --git a/android/app/build.gradle.kts b/android/app/build.gradle.kts
-index 119c66e..7b793c2 100644
+index 119c66e..cc675cd 100644
 --- a/android/app/build.gradle.kts
 +++ b/android/app/build.gradle.kts
 @@ -15,7 +15,7 @@ extensions.configure<ApplicationExtension> {
@@ -7,7 +7,7 @@ index 119c66e..7b793c2 100644
  	defaultConfig {
  		applicationId = "su.xash.engine"
 -		versionName = "0.21-" + getGitHash()
-+		versionName = "0.21-trueng-amxx5488-fix1-" + getGitHash()
++		versionName = "0.21-trueng-amxx5488-commands1-" + getGitHash()
  		versionCode = getBuildNum()
  		minSdk = 21
  		targetSdk = 35
@@ -35,7 +35,7 @@ index fa9fca0..f219973 100644
 +</resources>
 diff --git a/android/app/src/main/java/su/xash/engine/model/BundledCS16.kt b/android/app/src/main/java/su/xash/engine/model/BundledCS16.kt
 new file mode 100644
-index 0000000..ef6ee85
+index 0000000..f66581e
 --- /dev/null
 +++ b/android/app/src/main/java/su/xash/engine/model/BundledCS16.kt
 @@ -0,0 +1,184 @@
@@ -176,9 +176,9 @@ index 0000000..ef6ee85
 +		for (path in arrayOf("logs", "data", "modules", "custom", "configs/maps", "configs/plugins")) {
 +			ensureDirectory(File(root, path))
 +		}
-+		for (name in arrayOf("trueng_native_provider.amxx", "trueng_amxx_smoke.amxx")) {
++		for (name in arrayOf("trueng_native_provider.amxx", "trueng_amxx_smoke.amxx", "adminhelp.amxx", "multilingual.amxx")) {
 +			val plugin = File(root, "plugins/$name")
-+			if (!plugin.isFile || plugin.length() == 0L) throw PreparationException("The AMXX test plugins are incomplete.")
++			if (!plugin.isFile || plugin.length() == 0L) throw PreparationException("The bundled AMXX plugins are incomplete.")
 +		}
 +		return root
 +	}

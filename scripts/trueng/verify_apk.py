@@ -15,6 +15,7 @@ ABIS = {
     "arm64-v8a": ("arm64", 2, 183),
     "x86": ("i386", 1, 3),
 }
+PLUGINS = ("trueng_native_provider", "trueng_amxx_smoke", "adminhelp", "multilingual")
 
 
 def verify(apk: Path, abis: list[str]) -> None:
@@ -68,13 +69,13 @@ def verify(apk: Path, abis: list[str]) -> None:
                     raise ValueError(f"Wrong native library type or architecture: {path}")
             print(f"Verified Half-Life, Counter-Strike, Metamod and AMXX libraries: {abi}")
 
-        for plugin in ("trueng_native_provider", "trueng_amxx_smoke"):
+        for plugin in PLUGINS:
             path = f"assets/trueng/amxx/plugins/{plugin}.amxx"
             if path not in names:
-                raise ValueError(f"Missing AMXX test plugin: {path}")
+                raise ValueError(f"Missing bundled AMXX plugin: {path}")
             data = archive.read(path)
             if len(data) < 24 or data[:4] != b"XXMA" or data[7] != 4:
-                raise ValueError(f"AMXX test plugin must use ordinary 32-bit Pawn cells: {path}")
+                raise ValueError(f"AMXX plugin must use ordinary 32-bit Pawn cells: {path}")
             disk_size, image_size, memory_size, offset = struct.unpack_from("<IIII", data, 8)
             payload = zlib.decompress(data[offset:offset + disk_size])
             if len(payload) != image_size or memory_size < image_size:
@@ -83,7 +84,18 @@ def verify(apk: Path, abis: list[str]) -> None:
             path = f"assets/trueng/amxx/configs/{config}"
             if path not in names or not archive.read(path):
                 raise ValueError(f"Missing managed AMXX configuration: {path}")
-        print("Verified two ordinary 32-bit Pawn test plugins and managed AMXX configuration")
+        plugin_lines = archive.read("assets/trueng/amxx/configs/plugins.ini").decode().splitlines()
+        enabled = [line.strip() for line in plugin_lines if line.strip() and not line.lstrip().startswith(";")]
+        if enabled != [name + ".amxx" for name in PLUGINS]:
+            raise ValueError(f"Unexpected managed AMXX plugin order: {enabled}")
+        for dictionary in ("adminhelp", "multilingual", "common", "languages"):
+            path = f"assets/trueng/amxx/data/lang/{dictionary}.txt"
+            if path not in names:
+                raise ValueError(f"Missing command plugin dictionary: {path}")
+            data = archive.read(path)
+            if b"[en]" not in data or b"[tr]" not in data:
+                raise ValueError(f"Missing English or Turkish dictionary entries: {path}")
+        print("Verified four ordinary 32-bit Pawn plugins, managed configuration and command dictionaries")
 
         # A normal CS menu under this name could override Half-Life's menu lookup.
         for abi, (suffix, _, _) in ABIS.items():

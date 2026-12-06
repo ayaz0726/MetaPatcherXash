@@ -2,14 +2,16 @@
 
 Bu proje Xash3D FWGS, CS16Client, Metamod-FWGS ve **AMX Mod X 1.10.0.5488**
 çekirdeğini tek Android APK'sında birleştirir. Mevcut sürüm, standart **32 bit
-Pawn hücreleri** kullanan iki küçük eklentiyle AMXX çekirdeğini sınamak içindir.
+Pawn hücreleri** kullanan iki çekirdek deneme eklentisini ve `amx_help`,
+`amx_searchcmd`, `amx_langmenu` komutlarını sağlayan iki AMXX eklentisini içerir.
 
 Önceki APK'larda CS 1.6'nın Redmi Pad 2 / Android 16 üzerinde açıldığı ve
 Metamod sürümünün görüldüğü kullanıcı tarafından doğrulandı. AMXX çekirdeği üç
 Android mimarisi için derlendi. İlk AMXX paketinde CS seçilirken görülen
 çökme, başlangıç ayarlarını okuyan metin ayrıştırıcısındaki 64 bit indeks
-hesabına kadar izlendi. `fix1` bu hesabı düzeltir. Yeni sürümün tablette açılışı ve eklenti
-sonucu aşağıdaki testle doğrulanmalıdır.
+hesabına kadar izlendi. `fix1` sonrasında kullanıcı AMXX'in çalıştığını bildirdi.
+`commands1`, eksik yardım ve dil menüsü eklentilerini ekler. Yeni komutların
+cihazdaki davranışı ve ayrıntılı çekirdek deneme sonucu aşağıdaki adımlarla doğrulanır.
 
 ## Hangi uygulama derleniyor?
 
@@ -27,7 +29,7 @@ artifact'ini indirip ZIP'i aç; APK adı `xash3d-fwgs-android.apk` olarak kalır
 | --- | --- |
 | Tablette görünen uygulama adı | `Trueng Xash3D (Test)` |
 | Paket kimliği | `su.xash.engine.test` |
-| Sürüm adı | `0.21-trueng-amxx5488-fix1-12203a9` |
+| Sürüm adı | `0.21-trueng-amxx5488-commands1-12203a9` |
 | AMXX çekirdeği | `1.10.0.5488`, C yorumlayıcı, 32 bit Pawn hücreleri |
 
 Önceki Trueng continuous derlemesinin paket kimliği ve debug imzası korunur.
@@ -53,15 +55,37 @@ AMXX sürümünün veya `plugin initialized` satırının görünmesi tek başı
 kontrollerin geçtiği anlamına gelmez.
 
 Konsoldan ayrıca `amxx version`, `meta list`, `amxx plugins` ve harita açıldıktan
-sonra `trueng_amxx_test` çalıştırılabilir. Beklenen iki Pawn eklentisi **Trueng
-Native Provider** ve **Trueng AMXX Smoke**'tur. Ekran görüntüsü gerekmez; günlük
+sonra `trueng_amxx_test` çalıştırılabilir. Beklenen dört Pawn eklentisi **Trueng
+Native Provider**, **Trueng AMXX Smoke**, **Admin Help** ve **Multi-Lingual System**'dır.
+Ekran görüntüsü gerekmez; günlük
 metni yeterlidir. Her denemenin günlüğünü sonraki açılıştan önce sakla, çünkü
 normal yeni süreç başlangıcında aynı dosya yenilenir.
 
+## Yardım ve dil menüsü
+
+**New Game** ile haritayı aç, takım/oyuncu seçimini tamamla ve oyun içi konsolu kullan:
+
+| Komut | Beklenen sonuç |
+| --- | --- |
+| `amx_help` | Yüklü eklentilerin erişilebilir komutlarını listeler |
+| `amx_searchcmd lang` | Yardım listesindeki dil komutlarını arar |
+| `amx_langmenu` | AMXX eklenti iletileri için kişisel dil menüsünü açar |
+| `amxx plugins` | Dört paketlenmiş Pawn eklentisinin durumunu gösterir |
+
+Dil menüsünde **1** sonraki dili seçer, **2** kaydeder, **0** kapatır. Türkçe
+sözlükler pakettedir. Bu komutlar için ayrıca yönetici hesabı gerekmez.
+Dil menüsü bir oyuncu komutudur; yerel haritaya katıldıktan sonra denenmelidir.
+Seçimin uygulamayı yeniden açınca korunması ayrıca cihazda kontrol edilir.
+
+`commands1`, CS menüsünü hazırlarken oyuncu alanlarına gerçek ReGameDLL sınıfı
+üzerinden erişir. Android AMXX bu işlem için masaüstü private-data ofsetlerini
+kullanmaz. Yardım eklentisi de cvar değerlerini desteklenen normal get/set yolu
+üzerinden okur.
+
 ## Bu aşamanın kapsamı
 
-İlk hedef AMXX çekirdeği, iki test eklentisi ve mevcut oyunla birlikte
-çalışmalarıdır. Dosya/cvar tanıtıcıları, dizi metinleri, forward argümanları ve
+Bu aşama AMXX çekirdeğini, iki test eklentisini, yardım/dil komutlarını ve mevcut
+oyunla birlikte çalışmalarını kapsar. Dosya/cvar tanıtıcıları, dizi metinleri, forward argümanları ve
 VM native adresleri 64 bit Android işaretçilerini 32 bit Pawn hücresine
 sıkıştırmadan taşır. Testler cvar ve dosya işlemlerini, dizi/trie verisini,
 forward çağrılarını, float/özyineleme işlemlerini ve eklentiler arası style 0

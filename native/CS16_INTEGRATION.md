@@ -5,8 +5,8 @@ Xash3D Android APK'sına ekler. Önceki birleşik APK'da CS 1.6'nın mevcut `val
 ve `cstrike` oyun dosyalarıyla Redmi Pad 2 / Android 16 üzerinde çalıştığı
 kullanıcı tarafından doğrulandı.
 
-Güncel aşama aynı APK'ya AMX Mod X **1.10.0.5488** çekirdeği ve iki standart
-32 bit Pawn test eklentisi eklenmesidir. Metamod sürümünün tablette görüldüğü
+Güncel aşama aynı APK'ya AMX Mod X **1.10.0.5488** çekirdeği, iki deneme ve iki
+yardım/dil eklentisi eklenmesidir; Pawn hücreleri standart 32 bit kalır. Metamod sürümünün tablette görüldüğü
 kullanıcı tarafından doğrulandı. Yeni testin kapsamı ve cihaz adımları
 [AMXX entegrasyonunda](AMXX_INTEGRATION.md), sunucu yükleme yolu
 [Metamod entegrasyonunda](METAMOD_INTEGRATION.md) açıklanır.
@@ -26,7 +26,7 @@ değildir.
 5. `scripts/trueng/build_metamod_android.sh` ile kayıtlı Metamod kaynağına Android
    yamasını uygular ve Metamod'u aynı ABI'ler için derler.
 6. `scripts/trueng/build_amxx_android.sh` ile AMXX çekirdeğini, host 5488
-   derleyicisiyle iki Pawn deneme eklentisini derler ve kaynakları hazırlar.
+   derleyicisiyle dört Pawn eklentisini derler ve kaynakları hazırlar.
 7. Xash3D'nin mevcut Gradle/Waf derlemesiyle tek APK oluşturur.
 8. `scripts/trueng/verify_apk.py` ile oyun, Metamod ve AMXX kütüphanelerini,
    ELF mimarilerini, CS arşivini ve standart 32 bit Pawn çıktısını doğrular.
@@ -61,6 +61,10 @@ için CS, Metamod ve AMXX kütüphaneleri de bulunmalıdır.
 
 CS16Client ayrı bir Android uygulaması olarak Gradle projesine eklenmez.
 CMake ile üretilen dört CS kütüphanesi Xash3D'nin `jniLibs` dizinine eklenir.
+ReGameDLL hedefi ayrıca `scripts/trueng/cs16/trueng_menu_bridge.cpp` dosyasını
+derler. Dışa aktarılan `Trueng_AMXX_PrepareMenu_v1` işlevi AMXX menülerini
+gerçek oyuncu sınıfı üzerinden hazırlar; Android için masaüstü private-data
+ofsetleri kullanılmaz.
 
 Half-Life ve CS'nin istemci dosya adları çakıştığı için CS hedeflerinin gerçek
 çıktı adları değiştirilir:
@@ -87,7 +91,7 @@ uygulamanın özel dizinindedir; oyun verisi klasörlerine kurulum ayarı yazıl
 
 Paket kimliği ve mevcut debug imza yapılandırması korunur. CI'nın continuous
 derlemesi tablette **Trueng Xash3D (Test)** adıyla görünür; sürüm adı
-`0.21-trueng-amxx5488-fix1-12203a9` olur. Paket kimliği `su.xash.engine.test` kalır.
+`0.21-trueng-amxx5488-commands1-12203a9` olur. Paket kimliği `su.xash.engine.test` kalır.
 Standart FWGS güncelleyicisi bu özel derlemeyi tekrar standart motor APK'sıyla
 değiştirmemesi için kapalıdır.
 

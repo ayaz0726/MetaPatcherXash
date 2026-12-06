@@ -64,7 +64,8 @@ set(AMXX_CORE_SOURCES
     format.cpp messages.cpp libraries.cpp vector.cpp sorting.cpp nongpl_matches.cpp
     CFlagManager.cpp datastructs.cpp trie_natives.cpp CDataPack.cpp datapacks.cpp
     stackstructs.cpp CTextParsers.cpp textparse.cpp CvarManager.cpp cvars.cpp
-    CLibrarySys.cpp CGameConfigs.cpp gameconfigs.cpp CoreConfig.cpp sm_crc32.cpp PawnHandles.cpp)
+    CLibrarySys.cpp CGameConfigs.cpp gameconfigs.cpp CoreConfig.cpp sm_crc32.cpp PawnHandles.cpp
+    GameMenuBridge.cpp)
 list(TRANSFORM AMXX_CORE_SOURCES PREPEND "${TRUENG_AMXX_ROOT}/amxmodx/")
 list(APPEND AMXX_CORE_SOURCES
     "${TRUENG_AMXX_ROOT}/public/memtools/MemoryUtils.cpp"

@@ -469,6 +469,145 @@ index dabc0aa..1cdf4b0 100644
  		void      OnAmxxShutdown();
  
  	private:
+diff --git a/amxmodx/GameMenuBridge.cpp b/amxmodx/GameMenuBridge.cpp
+new file mode 100644
+index 0000000..319a0de
+--- /dev/null
++++ b/amxmodx/GameMenuBridge.cpp
+@@ -0,0 +1,109 @@
++// The GameDLL owns its player layout. Do not use desktop CS pdata offsets
++// when preparing an AMXX menu in an Android build.
++#include "amxmodx.h"
++#include "GameMenuBridge.h"
++
++#if defined(__ANDROID__)
++#include <dlfcn.h>
++
++namespace TruengGameMenuBridge
++{
++namespace
++{
++using PrepareMenuFn = int (*)(edict_t *);
++
++void *library = nullptr;
++PrepareMenuFn prepareMenu = nullptr;
++char unavailableReason[512] = "bridge has not been initialized";
++
++void ReportUnavailable(const char *reason)
++{
++	ke::SafeSprintf(unavailableReason, sizeof(unavailableReason), "%s", reason);
++	print_srvconsole("[Trueng] CS menu bridge unavailable: %s\n", unavailableReason);
++}
++}
++
++void Shutdown()
++{
++	prepareMenu = nullptr;
++	if (library)
++	{
++		dlclose(library);
++		library = nullptr;
++	}
++
++	ke::SafeSprintf(unavailableReason, sizeof(unavailableReason), "bridge has not been initialized");
++}
++
++void Initialize()
++{
++	Shutdown();
++
++	if (!gpGamedllFuncs || !gpGamedllFuncs->dllapi_table || !gpGamedllFuncs->dllapi_table->pfnSpawn)
++	{
++		ReportUnavailable("original GameDLL function table is missing");
++		return;
++	}
++
++	Dl_info original = {};
++	if (!dladdr(reinterpret_cast<void *>(gpGamedllFuncs->dllapi_table->pfnSpawn), &original)
++		|| !original.dli_fbase || !original.dli_fname || !original.dli_fname[0])
++	{
++		ReportUnavailable("could not identify the original GameDLL");
++		return;
++	}
++
++	void *handle = dlopen(original.dli_fname, RTLD_NOW | RTLD_LOCAL);
++	if (!handle)
++	{
++		const char *error = dlerror();
++		ReportUnavailable(error ? error : "could not retain the original GameDLL");
++		return;
++	}
++
++	dlerror();
++	void *symbol = dlsym(handle, "Trueng_AMXX_PrepareMenu_v1");
++	const char *error = dlerror();
++	if (error || !symbol)
++	{
++		ReportUnavailable(error ? error : "original GameDLL does not export Trueng_AMXX_PrepareMenu_v1");
++		dlclose(handle);
++		return;
++	}
++
++	// dlsym can search dependencies. Accept this helper only from the exact
++	// GameDLL that supplied the original entity API, not another loaded module.
++	Dl_info resolved = {};
++	if (!dladdr(symbol, &resolved) || resolved.dli_fbase != original.dli_fbase)
++	{
++		ReportUnavailable("menu helper does not belong to the original GameDLL");
++		dlclose(handle);
++		return;
++	}
++
++	library = handle;
++	prepareMenu = reinterpret_cast<PrepareMenuFn>(symbol);
++	unavailableReason[0] = '\0';
++	print_srvconsole("[Trueng] CS menu bridge ready from original GameDLL: %s\n", original.dli_fname);
++}
++
++bool Prepare(AMX *amx, edict_t *entity, const char *nativeName)
++{
++	if (!prepareMenu)
++	{
++		LogError(amx, AMX_ERR_NATIVE, "%s: CS menu bridge unavailable (%s)", nativeName, unavailableReason);
++		return false;
++	}
++
++	const int result = prepareMenu(entity);
++	if (result == 1)
++		return true;
++
++	if (result == 0)
++		LogError(amx, AMX_ERR_NATIVE, "%s: player must finish joining the game before opening a CS menu", nativeName);
++	else
++		LogError(amx, AMX_ERR_NATIVE, "%s: original GameDLL rejected the player for a CS menu (status %d)", nativeName, result);
++	return false;
++}
++}
++#endif
+diff --git a/amxmodx/GameMenuBridge.h b/amxmodx/GameMenuBridge.h
+new file mode 100644
+index 0000000..79edfc5
+--- /dev/null
++++ b/amxmodx/GameMenuBridge.h
+@@ -0,0 +1,18 @@
++// AMXX menus use a typed helper from the bundled GameDLL on Android.
++#ifndef TRUENG_GAME_MENU_BRIDGE_H
++#define TRUENG_GAME_MENU_BRIDGE_H
++
++#if defined(__ANDROID__)
++#include "amx.h"
++
++struct edict_s;
++
++namespace TruengGameMenuBridge
++{
++void Initialize();
++void Shutdown();
++bool Prepare(AMX *amx, edict_s *entity, const char *nativeName);
++}
++#endif
++
++#endif
 diff --git a/amxmodx/PawnHandles.cpp b/amxmodx/PawnHandles.cpp
 new file mode 100644
 index 0000000..cc0a21b
@@ -1267,10 +1406,37 @@ index 2d1352d..f799d80 100755
          result %= params[1];
      return (cell)result;
 diff --git a/amxmodx/amxmodx.cpp b/amxmodx/amxmodx.cpp
-index b73858b..01b162a 100755
+index b73858b..c2dd3e7 100755
 --- a/amxmodx/amxmodx.cpp
 +++ b/amxmodx/amxmodx.cpp
-@@ -2546,7 +2546,7 @@ static cell AMX_NATIVE_CALL get_localinfo(AMX *amx, cell *params) /* 3 param */
+@@ -19,6 +19,7 @@
+ #include "CFlagManager.h"
+ #include "nongpl_matches.h"
+ #include "format.h"
++#include "GameMenuBridge.h"
+ 
+ extern CFlagManager FlagMan;
+ ke::Vector<CAdminData *> DynamicAdmins;
+@@ -1360,6 +1361,10 @@ static cell AMX_NATIVE_CALL show_menu(AMX *amx, cell *params) /* 3 param */
+ 
+ 		if (g_bmod_cstrike)
+ 		{
++#if defined(__ANDROID__)
++			if (!TruengGameMenuBridge::Prepare(amx, pPlayer->pEdict, "show_menu"))
++				return 2;
++#else
+ 			enum JoinState { Joined = 0 };
+ 			enum MenuState { Menu_OFF = 0, Menu_ChooseTeam = 1, Menu_ChooseAppearance = 3 };
+ 
+@@ -1370,6 +1375,7 @@ static cell AMX_NATIVE_CALL show_menu(AMX *amx, cell *params) /* 3 param */
+ 			{
+ 				set_pdata<int>(pPlayer->pEdict, m_iMenu, Menu_OFF);
+ 			}
++#endif
+ 		}
+ 
+ 		return 0;
+@@ -2546,7 +2552,7 @@ static cell AMX_NATIVE_CALL get_localinfo(AMX *amx, cell *params) /* 3 param */
  	int ilen;
  	char* sptemp = get_amxstring(amx, params[1], 0, ilen);
  
@@ -1279,7 +1445,7 @@ index b73858b..01b162a 100755
  	return set_amxstring_utf8(amx, params[2], value, strlen(value), params[3]);
  }
  
-@@ -4245,7 +4245,7 @@ static cell AMX_NATIVE_CALL ExecuteForward(AMX *amx, cell *params)
+@@ -4245,7 +4251,7 @@ static cell AMX_NATIVE_CALL ExecuteForward(AMX *amx, cell *params)
  		cell *phys_addr;
  	};
  
@@ -1288,7 +1454,7 @@ index b73858b..01b162a 100755
  	allot_info allots[FORWARD_MAX_PARAMS];
  	cell count = params[0] / sizeof(cell);
  	if (count - 2 != g_forwards.getParamsNum(id))
-@@ -4269,12 +4269,12 @@ static cell AMX_NATIVE_CALL ExecuteForward(AMX *amx, cell *params)
+@@ -4269,12 +4275,12 @@ static cell AMX_NATIVE_CALL ExecuteForward(AMX *amx, cell *params)
  				return 0;
  			}
  			strcpy((char *)allots[i-3].phys_addr, tmp);
@@ -2422,19 +2588,20 @@ index 2091163..a535f3f 100644
  
  // native CloseGameConfigFile(&GameConfig:handle);
 diff --git a/amxmodx/meta_api.cpp b/amxmodx/meta_api.cpp
-index 3fa3267..2a983d1 100755
+index 3fa3267..0344ac5 100755
 --- a/amxmodx/meta_api.cpp
 +++ b/amxmodx/meta_api.cpp
-@@ -34,6 +34,8 @@
+@@ -34,6 +34,9 @@
  #include "CoreConfig.h"
  #include <resdk/mod_rehlds_api.h>
  #include <amtl/am-utility.h>
 +#include <string>
 +#include "PawnHandles.h"
++#include "GameMenuBridge.h"
  
  plugin_info_t Plugin_info =
  {
-@@ -340,8 +342,42 @@ int	C_InconsistentFile(const edict_t *player, const char *filename, char *discon
+@@ -340,8 +343,42 @@ int	C_InconsistentFile(const edict_t *player, const char *filename, char *discon
  	RETURN_META_VALUE(MRES_IGNORED, FALSE);
  }
  
@@ -2477,7 +2644,7 @@ index 3fa3267..2a983d1 100755
  	const char* b = LOCALINFO((char*)name);
  
  	if (b == 0 || *b == 0)
-@@ -354,12 +390,7 @@ const char*	get_localinfo(const char* name, const char* def)
+@@ -354,12 +391,7 @@ const char*	get_localinfo(const char* name, const char* def)
  
  const char*	get_localinfo_r(const char *name, const char *def, char buffer[], size_t maxlength)
  {
@@ -2491,7 +2658,7 @@ index 3fa3267..2a983d1 100755
  
  	ke::SafeSprintf(buffer, maxlength, "%s", b);
  
-@@ -791,6 +822,7 @@ void C_ServerDeactivate_Post()
+@@ -791,6 +823,7 @@ void C_ServerDeactivate_Post()
  	g_vault.clear();
  	g_xvars.clear();
  	g_plugins.clear();
@@ -2499,7 +2666,7 @@ index 3fa3267..2a983d1 100755
  	g_langMngr.Clear();
  
  	ArrayHandles.clear();
-@@ -1605,7 +1637,7 @@ void C_CvarValue2(const edict_t *pEdict, int requestId, const char *cvar, const
+@@ -1605,7 +1638,7 @@ void C_CvarValue2(const edict_t *pEdict, int requestId, const char *cvar, const
  	RETURN_META(MRES_HANDLED);
  }
  
@@ -2508,7 +2675,7 @@ index 3fa3267..2a983d1 100755
  {
  	gpMetaUtilFuncs = pMetaUtilFuncs;
  	*pPlugInfo = &Plugin_info;
-@@ -1741,11 +1773,11 @@ C_DLLEXPORT	int	Meta_Attach(PLUG_LOADTIME now, META_FUNCTIONS *pFunctionTable, m
+@@ -1741,11 +1774,11 @@ C_DLLEXPORT	int	Meta_Attach(PLUG_LOADTIME now, META_FUNCTIONS *pFunctionTable, m
  		{
  			const char* raw = CommonConfig->GetKeyValue("EngineType");
  
@@ -2522,7 +2689,7 @@ index 3fa3267..2a983d1 100755
  			{
  				g_EngineType = EngineType::Svengine;
  			}
-@@ -1755,7 +1787,9 @@ C_DLLEXPORT	int	Meta_Attach(PLUG_LOADTIME now, META_FUNCTIONS *pFunctionTable, m
+@@ -1755,7 +1788,9 @@ C_DLLEXPORT	int	Meta_Attach(PLUG_LOADTIME now, META_FUNCTIONS *pFunctionTable, m
  			}
  
  			DropClientDetour = DETOUR_CREATE_STATIC_FIXED(SV_DropClient, address);
@@ -2533,16 +2700,20 @@ index 3fa3267..2a983d1 100755
  		}
  		else
  		{
-@@ -1767,6 +1801,8 @@ C_DLLEXPORT	int	Meta_Attach(PLUG_LOADTIME now, META_FUNCTIONS *pFunctionTable, m
+@@ -1767,6 +1802,12 @@ C_DLLEXPORT	int	Meta_Attach(PLUG_LOADTIME now, META_FUNCTIONS *pFunctionTable, m
  	g_CvarManager.CreateCvarHook();
  
  	GET_IFACE<IFileSystem>("filesystem_stdio", g_FileSystem, FILESYSTEM_INTERFACE_VERSION);
++#if defined(__ANDROID__)
++	if (!stricmp(g_mod_name.chars(), "cstrike") || !stricmp(g_mod_name.chars(), "czero"))
++		TruengGameMenuBridge::Initialize();
++#endif
 +	if (getenv("TRUENG_AMXX_ROOT"))
 +		print_srvconsole("[Trueng] AMXX %s core attached; Pawn plugins load when a map starts.\n", AMXX_VERSION);
  
  	return (TRUE);
  }
-@@ -1797,6 +1833,7 @@ C_DLLEXPORT	int	Meta_Detach(PLUG_LOADTIME now, PL_UNLOAD_REASON	reason)
+@@ -1797,6 +1838,7 @@ C_DLLEXPORT	int	Meta_Detach(PLUG_LOADTIME now, PL_UNLOAD_REASON	reason)
  	g_vault.clear();
  	g_xvars.clear();
  	g_plugins.clear();
@@ -2550,7 +2721,17 @@ index 3fa3267..2a983d1 100755
  	g_langMngr.Clear();
  
  	ArrayHandles.clear();
-@@ -1972,4 +2009,3 @@ C_DLLEXPORT int GetNewDLLFunctions(NEW_DLL_FUNCTIONS *pNewFunctionTable, int *in
+@@ -1837,6 +1879,9 @@ C_DLLEXPORT	int	Meta_Detach(PLUG_LOADTIME now, PL_UNLOAD_REASON	reason)
+ 		g_isDropClientHookEnabled = false;
+ 	}
+ 
++#if defined(__ANDROID__)
++	TruengGameMenuBridge::Shutdown();
++#endif
+ 	return (TRUE);
+ }
+ 
+@@ -1972,4 +2017,3 @@ C_DLLEXPORT int GetNewDLLFunctions(NEW_DLL_FUNCTIONS *pNewFunctionTable, int *in
  	return 1;
  }
  #endif
@@ -2729,6 +2910,37 @@ index d5ae1c7..d3e604e 100755
  #endif
  		delete g_RegNatives[i];
  	}
+diff --git a/amxmodx/newmenus.cpp b/amxmodx/newmenus.cpp
+index 6e8cda7..6f2c2eb 100755
+--- a/amxmodx/newmenus.cpp
++++ b/amxmodx/newmenus.cpp
+@@ -11,6 +11,7 @@
+ #include "CMenu.h"
+ #include "newmenus.h"
+ #include "format.h"
++#include "GameMenuBridge.h"
+ 
+ ke::Vector<Menu *> g_NewMenus;
+ CStack<int> g_MenuFreeStack;
+@@ -913,6 +914,10 @@ static cell AMX_NATIVE_CALL menu_display(AMX *amx, cell *params)
+ 
+ 	if (g_bmod_cstrike)
+ 	{
++#if defined(__ANDROID__)
++		if (!TruengGameMenuBridge::Prepare(amx, pPlayer->pEdict, "menu_display"))
++			return 0;
++#else
+ 		enum JoinState { Joined = 0 };
+ 		enum MenuState { Menu_OFF = 0, Menu_ChooseTeam = 1, Menu_ChooseAppearance = 3 };
+ 
+@@ -923,6 +928,7 @@ static cell AMX_NATIVE_CALL menu_display(AMX *amx, cell *params)
+ 		{
+ 			set_pdata<int>(pPlayer->pEdict, m_iMenu, Menu_OFF);
+ 		}
++#endif
+ 	}
+ 
+ 	int time = -1;
 diff --git a/amxmodx/optimizer.cpp b/amxmodx/optimizer.cpp
 index 98785f9..bc543c3 100644
 --- a/amxmodx/optimizer.cpp
@@ -2773,6 +2985,130 @@ index f8d4061..cf652c1 100755
      #endif
    #elif PAWN_CELL_SIZE==64
      add_constant("cellbits",64,sGLOBAL,0);
+diff --git a/plugins/adminhelp.sma b/plugins/adminhelp.sma
+index 77e78c3..34181f8 100755
+--- a/plugins/adminhelp.sma
++++ b/plugins/adminhelp.sma
+@@ -26,8 +26,8 @@ new CvarDisplayClientMessage;
+ new CvarDisplayMessageTime;
+ new CvarHelpAmount;
+ 
+-new CvarNextmap[MaxMapLength];
+-new Float:CvarTimeLimit;
++new CvarNextmap;
++new CvarTimeLimit;
+ 
+ new bool:DisplayClientMessage[MAX_PLAYERS + 1 char];
+ 
+@@ -39,35 +39,32 @@ public plugin_init()
+ 	register_concmd(HelpCommand  , "@ConsoleCommand_Help"  , ADMIN_ALL, "HELP_CMD_INFO"  , .info_ml = true);
+ 	register_concmd(SearchCommand, "@ConsoleCommand_Search", ADMIN_ALL, "SEARCH_CMD_INFO", .info_ml = true);
+ 
+-	bind_pcvar_num(create_cvar("amx_help_display_msg"     , "1" , .has_min = true, .min_val = 0.0, .has_max = true, .max_val = 1.0), CvarDisplayClientMessage);
+-	bind_pcvar_num(create_cvar("amx_help_display_msg_time", "15", .has_min = true, .min_val = 0.0), CvarDisplayMessageTime);
+-	bind_pcvar_num(create_cvar("amx_help_amount_per_page" , "10", .has_min = true, .min_val = 0.0), CvarHelpAmount);
++	// Trueng: read cvars when used; Android/Xash does not provide private cvar detours.
++	CvarDisplayClientMessage = register_cvar("amx_help_display_msg", "1");
++	CvarDisplayMessageTime = register_cvar("amx_help_display_msg_time", "15");
++	CvarHelpAmount = register_cvar("amx_help_amount_per_page", "10");
+ }
+ 
+ public OnConfigsExecuted()
+ {
+-	new const pointer = get_cvar_pointer("amx_nextmap");
+-
+-	if (pointer)
+-	{
+-		bind_pcvar_string(pointer, CvarNextmap, charsmax(CvarNextmap));
+-	}
+-
+-	bind_pcvar_float(get_cvar_pointer("mp_timelimit"), CvarTimeLimit);
++	CvarNextmap = get_cvar_pointer("amx_nextmap");
++	CvarTimeLimit = get_cvar_pointer("mp_timelimit");
+ }
+ 
+ public client_putinserver(id)
+ {
+-	if (CvarDisplayClientMessage > 0 && !is_user_bot(id))
++	if (get_pcvar_num(CvarDisplayClientMessage) > 0 && !is_user_bot(id))
+ 	{
+ 		DisplayClientMessage{id} = true;
+ 
+-		new Float:messageTime = float(CvarDisplayMessageTime <= 0 ? DefaultMsgTime : CvarDisplayMessageTime);
++		new delay = get_pcvar_num(CvarDisplayMessageTime);
++		new Float:messageTime = float(delay <= 0 ? DefaultMsgTime : delay);
+ 		set_task(messageTime, "@Task_DisplayMessage", id);
+ 	}
+ }
+ 
+-public client_disconnected(id)
++// Trueng: the legacy disconnect forward is available without a private engine detour.
++public client_disconnect(id)
+ {
+ 	if (DisplayClientMessage{id})
+ 	{
+@@ -101,14 +98,15 @@ ProcessHelp(id, start_argindex, bool:do_search, const main_command[], const sear
+ 
+ 	new clcmdsnum = get_concmdsnum(user_flags, id);
+ 
+-	if (CvarHelpAmount <= 0)
++	new helpAmount = get_pcvar_num(CvarHelpAmount);
++	if (helpAmount <= 0)
+ 	{
+-		CvarHelpAmount = MaxDefaultEntries;
++		helpAmount = MaxDefaultEntries;
+ 	}
+ 
+ 	new start  = clamp(read_argv_int(start_argindex), .min = 1, .max = clcmdsnum) - 1; // Zero-based list;
+-	new amount = !id ? read_argv_int(start_argindex + 1) : CvarHelpAmount;
+-	new end    = min(start + (amount > 0 ? amount : CvarHelpAmount), clcmdsnum);
++	new amount = !id ? read_argv_int(start_argindex + 1) : helpAmount;
++	new end    = min(start + (amount > 0 ? amount : helpAmount), clcmdsnum);
+ 
+ 	console_print(id, "^n----- %l -----", "HELP_COMS");
+ 
+@@ -182,17 +180,23 @@ ProcessHelp(id, start_argindex, bool:do_search, const main_command[], const sear
+ {
+ 	client_print(id, print_chat, "%l", "TYPE_HELP", HelpCommand, SearchCommand);
+ 
+-	if (CvarTimeLimit > 0.0)
++	if (CvarTimeLimit && get_pcvar_float(CvarTimeLimit) > 0.0)
+ 	{
++		new nextmap[MaxMapLength];
++		if (CvarNextmap)
++		{
++			get_pcvar_string(CvarNextmap, nextmap, charsmax(nextmap));
++		}
++
+ 		new timeleft = get_timeleft();
+ 
+ 		if (timeleft > 0)
+ 		{
+-			client_print(id, print_chat, "%l", "TIME_INFO_1", timeleft / 60, timeleft % 60, CvarNextmap);
++			client_print(id, print_chat, "%l", "TIME_INFO_1", timeleft / 60, timeleft % 60, nextmap);
+ 		}
+-		else if (CvarNextmap[0] != EOS)
++		else if (nextmap[0] != EOS)
+ 		{
+-			client_print(id, print_chat, "%l", "TIME_INFO_2", CvarNextmap);
++			client_print(id, print_chat, "%l", "TIME_INFO_2", nextmap);
+ 		}
+ 	}
+ }
+diff --git a/plugins/multilingual.sma b/plugins/multilingual.sma
+index 759ca13..4b56dc3 100755
+--- a/plugins/multilingual.sma
++++ b/plugins/multilingual.sma
+@@ -48,7 +48,8 @@ public client_putinserver(id)
+ 	}
+ }
+ 
+-public client_disconnected(id)
++// Trueng: the legacy disconnect forward is available without a private engine detour.
++public client_disconnect(id)
+ {
+ 	remove_task(id)
+ }
 diff --git a/public/engine_strucs.h b/public/engine_strucs.h
 index 474ed50..36d9ef4 100644
 --- a/public/engine_strucs.h

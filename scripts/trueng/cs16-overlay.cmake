@@ -22,6 +22,11 @@ function(trueng_finalize_cs16)
     set_target_properties(menu PROPERTIES
         OUTPUT_NAME "trueng_csmenu${POSTFIX}")
 
+    # AMXX menus need two player fields. Compile their access inside the real
+    # GameDLL instead of interpreting desktop private-data offsets in AMXX.
+    target_sources(regamedll PRIVATE
+        "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/cs16/trueng_menu_bridge.cpp")
+
     # Read actual CMake output paths instead of guessing subproject layouts.
     file(GENERATE
         OUTPUT "${CMAKE_BINARY_DIR}/trueng-native-libraries-$<CONFIG>.txt"

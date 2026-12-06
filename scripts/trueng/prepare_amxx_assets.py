@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compile the exact-source 32-bit Pawn probes and stage managed AMXX resources."""
+"""Compile the pinned Pawn plugins and stage managed AMXX resources."""
 from pathlib import Path
 import os
 import shutil
@@ -11,16 +11,22 @@ ROOT = Path(__file__).resolve().parents[2]
 SOURCE = ROOT / "native/amxmodx"
 HOST = Path(os.environ.get("TRUENG_AMXX_HOST_BUILD", ROOT / ".trueng-build/amxx-host"))
 OUTPUT = ROOT / "native/xash3d/android/app/src/main/assets/trueng/amxx"
+PLUGINS = (
+    ("trueng_native_provider", ROOT / "scripts/trueng/amxx-tests/trueng_native_provider.sma"),
+    ("trueng_amxx_smoke", ROOT / "scripts/trueng/amxx-tests/trueng_amxx_smoke.sma"),
+    ("adminhelp", SOURCE / "plugins/adminhelp.sma"),
+    ("multilingual", SOURCE / "plugins/multilingual.sma"),
+)
 
 
 def main():
     for directory in ("configs", "plugins", "data"):
         (OUTPUT / directory).mkdir(parents=True, exist_ok=True)
-    for name in ("trueng_native_provider", "trueng_amxx_smoke"):
+    for name, source in PLUGINS:
         target = OUTPUT / "plugins" / (name + ".amxx")
         subprocess.run([
             str(HOST / "amxxpc"),
-            str(ROOT / "scripts/trueng/amxx-tests" / (name + ".sma")),
+            str(source),
             "-i" + str(SOURCE / "plugins/include"), "-o" + str(target),
         ], cwd=HOST, check=True)
         data = target.read_bytes()
@@ -31,8 +37,8 @@ def main():
         if len(image) != image_size or memory_size < image_size:
             raise RuntimeError(f"Invalid compressed AMXX image: {target}")
     (OUTPUT / "configs/plugins.ini").write_text(
-        "; Managed Trueng AMXX 1.10.0.5488 test plugins.\n"
-        "trueng_native_provider.amxx\ntrueng_amxx_smoke.amxx\n"
+        "; Managed Trueng AMXX 1.10.0.5488 plugins.\n"
+        + "".join(name + ".amxx\n" for name, _ in PLUGINS)
     )
     (OUTPUT / "configs/modules.ini").write_text(
         "; This milestone tests the AMXX core. Native extension modules are not bundled.\n"
@@ -46,7 +52,7 @@ def main():
     lang = SOURCE / "plugins/lang"
     if lang.is_dir():
         shutil.copytree(lang, OUTPUT / "data/lang", dirs_exist_ok=True)
-    print("Staged AMXX 1.10.0.5488 resources and two standard 32-bit Pawn test plugins.")
+    print("Staged AMXX 1.10.0.5488 resources, two probes, Admin Help and Multi-Lingual System.")
 
 
 if __name__ == "__main__":

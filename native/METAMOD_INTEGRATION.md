@@ -6,8 +6,9 @@ gerçek CS oyun sunucusunu yüklemesini, YaPB'yi isteğe bağlı eklenti olarak
 çalıştırmasını ve **New Game** ile harita açılmasını doğrulamaktır.
 
 Metamod sürümünün tablette görüldüğü kullanıcı tarafından doğrulandı. Güncel
-APK, bu katmanın üzerine **AMX Mod X 1.10.0.5488** çekirdeği ve iki standart
-32 bit Pawn test eklentisi ekler. AMXX cihaz testi ve kapsam sınırları
+APK, bu katmanın üzerine **AMX Mod X 1.10.0.5488** çekirdeği, iki deneme eklentisi
+ve yardım/dil komutlarını ekler. Dört Pawn eklentisi de standart 32 bit hücreler
+kullanır. AMXX cihaz testi ve kapsam sınırları
 [AMXX_INTEGRATION.md](AMXX_INTEGRATION.md) içinde açıklanır.
 
 ## Kaynak ve derleme
@@ -126,7 +127,7 @@ başlatma ve oyun testi tamamlanmalıdır.
 ## Günlük ve cihaz testi
 
 1. Başarılı CI çıktısından `xash3d-fwgs-android.apk` dosyasını kur. Uygulama adı
-   **Trueng Xash3D (Test)**, sürüm adı `0.21-trueng-amxx5488-fix1-12203a9` olmalıdır.
+   **Trueng Xash3D (Test)**, sürüm adı `0.21-trueng-amxx5488-commands1-12203a9` olmalıdır.
    Önceki Trueng continuous derlemesinin `su.xash.engine.test` paket kimliği ve
    debug imzası korunur.
 2. Mevcut oyun kökünü seç, **Counter-Strike 1.6**'yı aç ve **New Game** ile bir
