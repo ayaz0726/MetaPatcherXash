@@ -1,4 +1,4 @@
-name: Build Viexa Xash3D FWGS and CS16Client APKs
+name: Build Viexa Metamod-R AMXX 1.9 Test APKs
 
 on:
   workflow_dispatch:
@@ -57,6 +57,10 @@ jobs:
           )
           p.write_text(old.replace(anchor, hook, 1), encoding='utf-8')
           PY
+      - name: Patch real Xash3D engine for Android Metamod-R / AMXX 1.9
+        run: |
+          python3 scripts/viexa/patch_engine.py native/xash3d
+          grep -q 'COM_AMXX_Setup' native/xash3d/engine/common/lib_common.c
       - name: Set up engine Android dependencies
         working-directory: native/xash3d
         run: |
@@ -71,6 +75,11 @@ jobs:
         run: |
           test -s native/xash3d/artifacts/xash3d-fwgs-android.apk
           unzip -l native/xash3d/artifacts/xash3d-fwgs-android.apk | grep -q 'lib/arm64-v8a/libxash.so'
+          unzip -p native/xash3d/artifacts/xash3d-fwgs-android.apk lib/arm64-v8a/libxash.so > /tmp/viexa-libxash.so
+          if ! grep -a -q 'AMX Mod X support enabled, metamod at' /tmp/viexa-libxash.so; then
+            echo 'ERROR: AMXX server loader hook missing from compiled engine'
+            exit 1
+          fi
       - name: Name Viexa FWGS APK
         run: mv native/xash3d/artifacts/xash3d-fwgs-android.apk native/xash3d/artifacts/Viexa-Xash3D-FWGS.apk
       - name: Upload real FWGS engine APK
