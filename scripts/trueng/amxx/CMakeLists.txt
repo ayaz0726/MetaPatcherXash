@@ -67,7 +67,8 @@ target_include_directories(trueng_pawn_compiler PRIVATE
     "${CMAKE_CURRENT_BINARY_DIR}/generated")
 target_compile_definitions(trueng_pawn_compiler PRIVATE LINUX _LINUX POSIX
     PAWN_CELL_SIZE=32 ENABLE_BINRELOC NO_MAIN PAWNC_DLL HAVE_STDINT_H _GNU_SOURCE
-    AMX_ALIGN AMX_ANSIONLY AMXX_GENERATED_BUILD)
+    AMX_ALIGN AMX_ANSIONLY AMXX_GENERATED_BUILD
+    __BYTE_ORDER=__BYTE_ORDER__)
 target_link_libraries(trueng_pawn_compiler PRIVATE z dl m)
 set_target_properties(trueng_pawn_compiler PROPERTIES OUTPUT_NAME "trueng_pawn_compiler")
 if(ANDROID_ABI STREQUAL "armeabi-v7a")
