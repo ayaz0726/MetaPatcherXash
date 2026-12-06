@@ -25,6 +25,11 @@ if sys.argv[1] == "engine":
     replace_exact(root/"build.gradle.kts",
                   'applicationId = "su.xash.engine"',
                   'applicationId = "com.viexa.xash3d"')
+    # Continuous has its own values/strings.xml which overrides main app_name.
+    replace_exact(root/"src/continuous/res/values/strings.xml",
+                  'Xash3D FWGS (Test)', 'Viexa Xash3D FWGS')
+    replace_exact(root/"src/continuous/res/values/strings.xml",
+                  'su.xash.engine.test.documents', 'com.viexa.xash3d.test.documents')
     # Viexa test builds must not try to self-update with stock FWGS APKs.
     replace_exact(root/"build.gradle.kts",
                   'buildConfigField("boolean", "ENABLE_AUTO_UPDATE", "true")',
