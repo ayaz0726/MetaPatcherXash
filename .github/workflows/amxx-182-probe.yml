@@ -32,7 +32,7 @@ jobs:
       - name: Install legacy 32-bit build dependencies
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y gcc-multilib g++-multilib lib32z1-dev
+          sudo apt-get install -y gcc-multilib g++-multilib lib32z1-dev gdb
       - name: Build original 1.8.2 compiler
         run: |
           make -C /tmp/amxx-182/compiler/libpc300 all CPP=gcc \
@@ -46,5 +46,12 @@ jobs:
       - name: Compile a stock CS 1.6 plugin with original 1.8.2
         run: |
           cd /tmp/amxx-182/compiler/amxxpc/Release
+          set +e
           ./amxxpc /tmp/amxx-182/plugins/admin.sma -i/tmp/amxx-182/plugins/include -o/tmp/trueng-182-admin.amxx
+          result=$?
+          set -e
+          if [ "$result" -ne 0 ]; then
+            gdb --batch -ex 'set pagination off' -ex run -ex 'bt 20' --args ./amxxpc /tmp/amxx-182/plugins/admin.sma -i/tmp/amxx-182/plugins/include -o/tmp/trueng-182-admin.amxx
+            exit "$result"
+          fi
           python3 "$GITHUB_WORKSPACE/scripts/trueng/probe_amxx182.py" /tmp/trueng-182-admin.amxx
