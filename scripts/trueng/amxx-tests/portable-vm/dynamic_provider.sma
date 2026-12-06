@@ -1,6 +1,7 @@
 #include <amxmodx>
 
 native test_nested(value);
+native test_style1_nested(value);
 
 public plugin_natives()
 {
@@ -10,7 +11,13 @@ public plugin_natives()
     register_native("test_array", "handle_array");
     register_native("test_nested", "handle_nested");
     register_native("test_many", "handle_many");
-    return 6;
+    register_native("test_style1_add", "handle_style1_add", 1);
+    register_native("test_style1_scale", "handle_style1_scale", 1);
+    register_native("test_style1_nested", "handle_style1_nested", 1);
+    register_native("test_style1_many", "handle_style1_many", 1);
+    register_native("test_style1_noargs", "handle_style1_noargs", 1);
+    register_native("test_style1_reference", "handle_style1_reference", 1);
+    return 12;
 }
 
 public handle_add(plugin, count)
@@ -49,7 +56,7 @@ public handle_nested(plugin, count)
     new value = get_param(1);
     if (!value)
         return 1;
-    new inner = test_nested(value - 1);
+    new inner = value == 3 ? test_style1_nested(value - 1) : test_nested(value - 1);
     return inner + get_param(1);
 }
 
@@ -63,9 +70,46 @@ public handle_many(plugin, count)
     return total + get_param(16);
 }
 
-public reject_style1()
+public handle_style1_add(left, right)
 {
-    return register_native("not_supported", "handle_add", 1);
+    return left + right;
+}
+
+public Float:handle_style1_scale(Float:left, Float:right)
+{
+    return left * right;
+}
+
+public handle_style1_nested(value)
+{
+    if (!value)
+        return 1;
+    new inner = value == 5 ? test_nested(value - 1) : test_style1_nested(value - 1);
+    return inner + value;
+}
+
+public handle_style1_many(a, b, c, d, e, f, g, h, i, j, k, l, m, n, o, p)
+{
+    new total = a + b + c + d + e + f + g + h + i + j + k + l + m + n + o + p;
+    total += test_nested(3);
+    return total + p;
+}
+
+public handle_style1_noargs()
+{
+    return 5488;
+}
+
+public handle_style1_reference(&value)
+{
+    param_convert(1);
+    value += 1;
+    return value;
+}
+
+public reject_unknown_style()
+{
+    return register_native("not_supported", "handle_add", 2);
 }
 
 public reject_convert()

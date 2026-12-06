@@ -1,3 +1,108 @@
+diff --git a/amxmodx/AmxxRuntimeStatus.cpp b/amxmodx/AmxxRuntimeStatus.cpp
+new file mode 100644
+index 0000000..44f9164
+--- /dev/null
++++ b/amxmodx/AmxxRuntimeStatus.cpp
+@@ -0,0 +1,86 @@
++#include "amxmodx.h"
++#include "AmxxRuntimeStatus.h"
++#include <string>
++#include <time.h>
++#if defined(__ANDROID__)
++#include <unistd.h>
++#endif
++
++namespace TruengAMXXStatus
++{
++namespace
++{
++void AppendJson(std::string &out, const char *value)
++{
++	static const char hex[] = "0123456789abcdef";
++	out += '"';
++	for (const unsigned char *p = reinterpret_cast<const unsigned char *>(value ? value : ""); *p; ++p)
++	{
++		if (*p == '"' || *p == '\\')
++		{
++			out += '\\';
++			out += static_cast<char>(*p);
++		}
++		else if (*p < 0x20)
++		{
++			out += "\\u00";
++			out += hex[*p >> 4];
++			out += hex[*p & 15];
++		}
++		else
++			out += static_cast<char>(*p);
++	}
++	out += '"';
++}
++}
++
++void Update(bool force)
++{
++#if defined(__ANDROID__)
++	const char *root = getenv("TRUENG_AMXX_ROOT");
++	if (!root || root[0] != '/' || !gpGlobals)
++		return;
++	static float previousCheck = -10.0f;
++	static std::string previous;
++	const float now = gpGlobals->time;
++	if (!force && now >= previousCheck && now - previousCheck < 5.0f)
++		return;
++	previousCheck = now;
++	std::string report = "{\"plugins\":[";
++	bool first = true;
++	for (auto plugin = g_plugins.begin(); plugin != g_plugins.end(); ++plugin)
++	{
++		if (!first) report += ',';
++		first = false;
++		report += "{\"file\":";
++		AppendJson(report, (*plugin).getName());
++		report += ",\"status\":";
++		AppendJson(report, (*plugin).getStatus());
++		report += ",\"error\":";
++		AppendJson(report, (*plugin).getError());
++		report += '}';
++	}
++	// Only changed snapshots reach storage; this is the last observed game
++	// state, never inferred from plugins.ini or from the UI toggle position.
++	report += ']';
++	if (!force && report == previous)
++		return;
++	const std::string path = std::string(root) + "/data/trueng-status.json";
++	const std::string temporary = path + ".tmp";
++	FILE *file = fopen(temporary.c_str(), "wb");
++	if (!file)
++		return;
++	char timestamp[80];
++	ke::SafeSprintf(timestamp, sizeof(timestamp), ",\"recordedAt\":%lld}\n", static_cast<long long>(time(nullptr)));
++	bool ok = fwrite(report.data(), 1, report.size(), file) == report.size()
++		&& fwrite(timestamp, 1, strlen(timestamp), file) == strlen(timestamp)
++		&& fflush(file) == 0;
++	if (ok) ok = fsync(fileno(file)) == 0;
++	if (fclose(file) != 0) ok = false;
++	if (ok && rename(temporary.c_str(), path.c_str()) == 0)
++		previous = report;
++	else
++		remove(temporary.c_str());
++#endif
++}
++}
+diff --git a/amxmodx/AmxxRuntimeStatus.h b/amxmodx/AmxxRuntimeStatus.h
+new file mode 100644
+index 0000000..6a8957a
+--- /dev/null
++++ b/amxmodx/AmxxRuntimeStatus.h
+@@ -0,0 +1,7 @@
++#ifndef TRUENG_AMXX_RUNTIME_STATUS_H
++#define TRUENG_AMXX_RUNTIME_STATUS_H
++namespace TruengAMXXStatus
++{
++void Update(bool force = false);
++}
++#endif
 diff --git a/amxmodx/CForward.cpp b/amxmodx/CForward.cpp
 index 36ea332..cda3b0b 100755
 --- a/amxmodx/CForward.cpp
@@ -105,6 +210,68 @@ index 89596aa..e7dbb57 100755
  	void clear();							// delete all forwards
  	
  	bool isIdValid(int id) const;			// check whether forward id is valid
+diff --git a/amxmodx/CGameConfigs.cpp b/amxmodx/CGameConfigs.cpp
+index 361120d..2dfdedc 100644
+--- a/amxmodx/CGameConfigs.cpp
++++ b/amxmodx/CGameConfigs.cpp
+@@ -8,6 +8,7 @@
+ //     https://alliedmods.net/amxmodx-license
+ 
+ #include "CGameConfigs.h"
++#include "FieldBridge.h"
+ #include <amxmodx.h>
+ #include <MemoryUtils.h>
+ #include "sm_crc32.h"
+@@ -890,6 +891,11 @@ bool CGameConfig::GetOffset(const char *key, TypeDescription *value)
+ 
+ bool CGameConfig::GetOffsetByClass(const char *classname, const char *key, TypeDescription *value)
+ {
++#if defined(TRUENG_METAMOD_SDK)
++	// Desktop gamedata describes a different C++ layout. Only the actual
++	// bundled GameDLL may describe its private members on Android.
++	return FieldBridge::GetField(classname, key, value);
++#else
+ 	auto r = m_OffsetsByClass.find(classname);
+ 
+ 	if (!r.found())
+@@ -898,6 +904,7 @@ bool CGameConfig::GetOffsetByClass(const char *classname, const char *key, TypeD
+ 	}
+ 
+ 	return r->value->list.retrieve(key, value);
++#endif
+ }
+ 
+ const char *CGameConfig::GetKeyValue(const char *key)
+diff --git a/amxmodx/CModule.cpp b/amxmodx/CModule.cpp
+index c670ecc..9ac0fbb 100755
+--- a/amxmodx/CModule.cpp
++++ b/amxmodx/CModule.cpp
+@@ -74,19 +74,16 @@ void CModule::clear(bool clearFilename)
+ 
+ bool CModule::attachMetamod(const char *mmfile, PLUG_LOADTIME now)
+ {
+-	void **handle;
+-	void *dummy = NULL;
+-
+-	if (!m_Handle)
+-		handle = &dummy;
+-	else
+-		handle = (void **)&m_Handle;
+-
+-	int res = LoadMetamodPlugin(mmfile, handle, now);
++	// Metamod owns an additional reference to the same DSO. Do not overwrite
++	// our AMXX query handle when a Metamod load fails.
++	void *metamodHandle = nullptr;
++	int res = LoadMetamodPlugin(mmfile, &metamodHandle, now);
+ 
+ 	if (!res)
+ 	{
+ 		m_Metamod = false;
++		m_Status = MODULE_BADLOAD;
++		return false;
+ 	}
+ 
+ 	return true;
 diff --git a/amxmodx/CPlugin.cpp b/amxmodx/CPlugin.cpp
 index c1fb593..b44290a 100755
 --- a/amxmodx/CPlugin.cpp
@@ -146,7 +313,7 @@ index 2e7a83c..ef3abaf 100644
  						/* If we reached a quote in an ignore phase,
  						* we're staging a string and we must rotate it out.
 diff --git a/amxmodx/CoreConfig.cpp b/amxmodx/CoreConfig.cpp
-index 6014842..2e49ae1 100644
+index 6014842..b994fae 100644
 --- a/amxmodx/CoreConfig.cpp
 +++ b/amxmodx/CoreConfig.cpp
 @@ -11,6 +11,7 @@
@@ -157,53 +324,23 @@ index 6014842..2e49ae1 100644
  
  CoreConfig CoreCfg;
  
-@@ -19,6 +20,45 @@ const char *AutoConfigDir  = "/plugins";
+@@ -19,6 +20,15 @@ const char *AutoConfigDir  = "/plugins";
  const char *MapConfigDir   = "/maps";
  const char *CommandFormat  = "exec %s\n";
  
-+// The Android launcher keeps managed configs in the application's private
-+// directory, outside Xash's mounted game filesystem.
++// The bundled engine accepts privileged exec only inside the private config
++// root. Use its ordinary command path so nested exec and ordering are retained.
 +static void QueueConfigFile(const char *path)
 +{
-+	const char *root = getenv("TRUENG_AMXX_ROOT");
-+	const size_t rootLength = root ? strlen(root) : 0;
 +	char command[PLATFORM_MAX_PATH + 16];
 +	ke::SafeSprintf(command, sizeof(command), "exec \"%s\"\n", path);
-+	if (rootLength && !strncmp(path, root, rootLength) && path[rootLength] == '/')
-+	{
-+		FILE *file = fopen(path, "rb");
-+		if (!file)
-+		{
-+			AMXXLOG_Log("Cannot open private AMXX config: %s", path);
-+			return;
-+		}
-+		char line[1024];
-+		std::string pending;
-+		while (fgets(line, sizeof(line), file))
-+		{
-+			pending += line;
-+			if (!pending.empty() && pending.back() == '\n')
-+			{
-+				SERVER_COMMAND(const_cast<char *>(pending.c_str()));
-+				pending.clear();
-+			}
-+		}
-+		fclose(file);
-+		if (!pending.empty())
-+		{
-+			pending += '\n';
-+			SERVER_COMMAND(const_cast<char *>(pending.c_str()));
-+		}
-+		CoreCfg.CheckLegacyBufferedCommand(command);
-+		return;
-+	}
 +	SERVER_COMMAND(command);
 +}
 +
  CoreConfig::CoreConfig()
  {
  	Clear();
-@@ -51,12 +91,8 @@ void CoreConfig::ExecuteMainConfig()
+@@ -51,12 +61,8 @@ void CoreConfig::ExecuteMainConfig()
  	}
  
  	char path[PLATFORM_MAX_PATH];
@@ -218,7 +355,7 @@ index 6014842..2e49ae1 100644
  }
  
  void CoreConfig::ExecuteAutoConfigs()
-@@ -140,11 +176,11 @@ bool CoreConfig::ExecuteAutoConfig(CPluginMngr::CPlugin *plugin, AutoConfig *con
+@@ -140,11 +146,11 @@ bool CoreConfig::ExecuteAutoConfig(CPluginMngr::CPlugin *plugin, AutoConfig *con
  
  	if (config->folder.length())
  	{
@@ -232,7 +369,7 @@ index 6014842..2e49ae1 100644
  	}
  
  	bool file_exists = g_LibSys.IsPathFile(file);
-@@ -243,10 +279,7 @@ bool CoreConfig::ExecuteAutoConfig(CPluginMngr::CPlugin *plugin, AutoConfig *con
+@@ -243,10 +249,7 @@ bool CoreConfig::ExecuteAutoConfig(CPluginMngr::CPlugin *plugin, AutoConfig *con
  
  	if (file_exists)
  	{
@@ -244,7 +381,7 @@ index 6014842..2e49ae1 100644
  	}
  
  	return can_create;
-@@ -258,7 +291,6 @@ void CoreConfig::ExecuteMapConfig()
+@@ -258,7 +261,6 @@ void CoreConfig::ExecuteMapConfig()
  
  	char cfgPath[PLATFORM_MAX_PATH];
  	char mapName[PLATFORM_MAX_PATH];
@@ -252,7 +389,7 @@ index 6014842..2e49ae1 100644
  
  	strncopy(mapName, STRING(gpGlobals->mapname), sizeof(mapName));
  
-@@ -266,22 +298,20 @@ void CoreConfig::ExecuteMapConfig()
+@@ -266,22 +268,20 @@ void CoreConfig::ExecuteMapConfig()
  
  	if ((mapPrefix = strtok(mapName, "_")))
  	{
@@ -280,12 +417,14 @@ index 6014842..2e49ae1 100644
  
  	// Consider all configs be executed to the next frame.
 diff --git a/amxmodx/CvarManager.cpp b/amxmodx/CvarManager.cpp
-index 8795534..0afbd72 100644
+index 8795534..4cd5ab4 100644
 --- a/amxmodx/CvarManager.cpp
 +++ b/amxmodx/CvarManager.cpp
-@@ -13,11 +13,12 @@
+@@ -12,26 +12,42 @@
+ #include <CDetour/detours.h>
  #include <auto-string.h>
  #include <resdk/mod_rehlds_api.h>
++#include "TruengEngineBridge.h"
  
 +static bool s_CvarManagerAlive = false;
  CvarManager g_CvarManager;
@@ -297,7 +436,55 @@ index 8795534..0afbd72 100644
  void (*Cvar_DirectSet_RegParm_Actual)(struct cvar_s* var, const char *value) __attribute__((regparm(3))) = nullptr;
  #else 
  #define Cvar_DirectSet_RegParm_Actual Cvar_DirectSet_Actual
-@@ -103,13 +104,15 @@ void Cvar_DirectSet_Custom(struct cvar_s *var, const char *value, IRehldsHook_Cv
+ #endif
+ 
+-void Cvar_DirectSet_Custom(struct cvar_s *var, const char *value, IRehldsHook_Cvar_DirectSet *chain = nullptr, bool useRegParm = false)
++void Cvar_DirectSet_Custom(struct cvar_s *var, const char *value, IRehldsHook_Cvar_DirectSet *chain = nullptr, bool useRegParm = false
++#if defined(__ANDROID__)
++	, TruengCvarNextFn sourceNext = nullptr, uint32_t sourceFlags = 0
++#endif
++)
+ {
+ 	CvarInfo* info = nullptr;
++	auto callNext = [&]() {
++#if defined(__ANDROID__)
++		if (sourceNext)
++		{
++			sourceNext(var, value, sourceFlags);
++			return;
++		}
++#endif
++		chain ? chain->callNext(var, value) : (useRegParm ? Cvar_DirectSet_RegParm_Actual(var, value) : Cvar_DirectSet_Actual(var, value));
++	};
+ 
+ 	if (!var || !value                                    // Sanity checks against bogus pointers.
+ 		|| strcmp(var->string, value) == 0                // Make sure old and new values are different to not trigger callbacks.
+ 		|| !g_CvarManager.CacheLookup(var->name, &info))  // No data in cache, nothing to do.
+ 	{
+-		chain ? chain->callNext(var, value) : (useRegParm ? Cvar_DirectSet_RegParm_Actual(var, value) : Cvar_DirectSet_Actual(var, value));
++		callNext();
+ 		return;
+ 	}
+ 
+@@ -65,7 +81,7 @@ void Cvar_DirectSet_Custom(struct cvar_s *var, const char *value, IRehldsHook_Cv
+ 		oldValue = var->string;
+ 	}
+ 
+-	chain ? chain->callNext(var, value) : (useRegParm ? Cvar_DirectSet_RegParm_Actual(var, value) : Cvar_DirectSet_Actual(var, value));
++	callNext();
+ 
+ 	if (!info->binds.empty())
+ 	{
+@@ -95,7 +111,7 @@ void Cvar_DirectSet_Custom(struct cvar_s *var, const char *value, IRehldsHook_Cv
+ 		}
+ 	}
+ 
+-	if (!info->hooks.empty())
++	if (!info->hooks.empty() && strcmp(oldValue.chars(), var->string) != 0)
+ 	{
+ 		for (size_t i = 0; i < info->hooks.length(); ++i)
+ 		{
+@@ -103,13 +119,15 @@ void Cvar_DirectSet_Custom(struct cvar_s *var, const char *value, IRehldsHook_Cv
  
  			if (hook->forward->state == AutoForward::FSTATE_OK) // Our callback can be enable/disabled by natives.
  			{
@@ -315,7 +502,17 @@ index 8795534..0afbd72 100644
  void __attribute__((regparm(3))) Cvar_DirectSet_RegParm(struct cvar_s *var, const char *value)
  {
      Cvar_DirectSet_Custom(var, value, nullptr, true);
-@@ -129,13 +132,20 @@ void Cvar_DirectSet_RH(IRehldsHook_Cvar_DirectSet *chain, cvar_t *var, const cha
+@@ -126,18 +144,37 @@ void Cvar_DirectSet_RH(IRehldsHook_Cvar_DirectSet *chain, cvar_t *var, const cha
+ 	Cvar_DirectSet_Custom(var, value, chain);
+ }
+ 
++#if defined(__ANDROID__)
++static void TruengCvarChanged(void *var, const char *value, uint32_t flags, TruengCvarNextFn next)
++{
++	Cvar_DirectSet_Custom(static_cast<cvar_t *>(var), value, nullptr, false, next, flags);
++}
++#endif
++
  
  CvarManager::CvarManager() : m_AmxmodxCvars(0), m_HookDetour(nullptr), m_ReHookEnabled(false)
  {
@@ -335,8 +532,15 @@ index 8795534..0afbd72 100644
 +
  void CvarManager::CreateCvarHook(void)
  {
++#if defined(__ANDROID__)
++	if (!TruengEngineBridge::Available())
++		AMXXLOG_Log("Binding/Hooking cvars unavailable: the bundled engine API is missing.");
++	return;
++#endif
  	// void PF_Cvar_DirectSet(struct cvar_s *var, const char *value) // = pfnCvar_DirectSet
-@@ -151,7 +161,7 @@ void CvarManager::CreateCvarHook(void)
+ 	// {
+ 	//   	Cvar_DirectSet(var, value); // <- We want to hook this.
+@@ -151,7 +188,7 @@ void CvarManager::CreateCvarHook(void)
  		{
  			// Disabled by default.
  
@@ -345,19 +549,40 @@ index 8795534..0afbd72 100644
  			const char* raw = CommonConfig->GetKeyValue("RegParm");
  			bool useRegParm = raw ? (atoi(raw) != 0) : false; 
  			if(useRegParm)
-@@ -173,6 +183,11 @@ void CvarManager::CreateCvarHook(void)
+@@ -173,8 +210,21 @@ void CvarManager::CreateCvarHook(void)
  	}
  }
  
 +bool CvarManager::CanHook() const
 +{
++#if defined(__ANDROID__)
++	return TruengEngineBridge::Available();
++#endif
 +	return RehldsHookchains || m_HookDetour;
 +}
 +
  void CvarManager::EnableHook()
  {
++#if defined(__ANDROID__)
++	if (!TruengEngineBridge::SetCvarHook(TruengCvarChanged))
++		AMXXLOG_Log("Unable to register AMXX cvar callback with the bundled engine.");
++	return;
++#endif
  	if (RehldsHookchains)
-@@ -212,6 +227,7 @@ void CvarManager::DestroyHook()
+ 	{
+ 		if (!m_ReHookEnabled)
+@@ -191,6 +241,10 @@ void CvarManager::EnableHook()
+ 
+ void CvarManager::DisableHook()
+ {
++#if defined(__ANDROID__)
++	TruengEngineBridge::SetCvarHook(nullptr);
++	return;
++#endif
+ 	if (RehldsHookchains)
+ 	{
+ 		if (m_ReHookEnabled)
+@@ -212,6 +266,7 @@ void CvarManager::DestroyHook()
  	if (m_HookDetour)
  	{
  		m_HookDetour->Destroy();
@@ -365,7 +590,7 @@ index 8795534..0afbd72 100644
  	}
  }
  
-@@ -392,6 +408,12 @@ AutoForward* CvarManager::HookCvarChange(cvar_t* var, AMX* amx, cell param, cons
+@@ -392,6 +447,12 @@ AutoForward* CvarManager::HookCvarChange(cvar_t* var, AMX* amx, cell param, cons
  
  bool CvarManager::BindCvar(CvarInfo* info, CvarBind::CvarType type, AMX* amx, cell varofs, size_t varlen)
  {
@@ -378,7 +603,7 @@ index 8795534..0afbd72 100644
  	if (varofs > amx->hlw) // If variable address is not inside global area, we can't bind it.
  	{
  		LogError(amx, AMX_ERR_NATIVE, "Cvars can only be bound to global variables");
-@@ -636,6 +658,41 @@ void CvarManager::OnConsoleCommand()
+@@ -636,6 +697,41 @@ void CvarManager::OnConsoleCommand()
  	}
  }
  
@@ -420,7 +645,7 @@ index 8795534..0afbd72 100644
  void CvarManager::OnPluginUnloaded()
  {
  	// Clear only plugin hooks list.
-@@ -674,6 +731,7 @@ void CvarManager::OnAmxxShutdown()
+@@ -674,6 +770,7 @@ void CvarManager::OnAmxxShutdown()
  	while (iter != m_Cvars.end())
  	{
  		CvarInfo* cvar = (*iter);
@@ -469,6 +694,125 @@ index dabc0aa..1cdf4b0 100644
  		void      OnAmxxShutdown();
  
  	private:
+diff --git a/amxmodx/FieldBridge.cpp b/amxmodx/FieldBridge.cpp
+new file mode 100644
+index 0000000..1cf19b5
+--- /dev/null
++++ b/amxmodx/FieldBridge.cpp
+@@ -0,0 +1,92 @@
++#include "amxmodx.h"
++#include "FieldBridge.h"
++
++#if defined(TRUENG_METAMOD_SDK)
++#include "../../../scripts/trueng/shared/trueng_game_fields.h"
++#include <dlfcn.h>
++
++namespace FieldBridge
++{
++namespace
++{
++using GetFieldFn = int (*)(const char *, const char *, TruengGameFieldInfo *);
++using ResolveLegacyFn = int (*)(edict_t *, int, int, int *);
++void *library = nullptr;
++GetFieldFn getField = nullptr;
++ResolveLegacyFn resolveLegacy = nullptr;
++
++void *FindOwnSymbol(void *handle, const char *name, const void *expectedBase)
++{
++	void *symbol = dlsym(handle, name);
++	Dl_info resolved = {};
++	return symbol && dladdr(symbol, &resolved) && resolved.dli_fbase == expectedBase ? symbol : nullptr;
++}
++}
++
++void Shutdown()
++{
++	getField = nullptr;
++	resolveLegacy = nullptr;
++	if (library)
++	{
++		dlclose(library);
++		library = nullptr;
++	}
++}
++
++void Initialize()
++{
++	Shutdown();
++	Dl_info original = {};
++	if (!gpGamedllFuncs || !gpGamedllFuncs->dllapi_table ||
++		!gpGamedllFuncs->dllapi_table->pfnSpawn ||
++		!dladdr(reinterpret_cast<void *>(gpGamedllFuncs->dllapi_table->pfnSpawn), &original) ||
++		!original.dli_fbase || !original.dli_fname)
++	{
++		print_srvconsole("[Trueng] Game field bridge unavailable: original GameDLL is unknown.\n");
++		return;
++	}
++	void *handle = dlopen(original.dli_fname, RTLD_NOW | RTLD_LOCAL);
++	if (!handle)
++	{
++		print_srvconsole("[Trueng] Game field bridge unavailable: could not retain original GameDLL.\n");
++		return;
++	}
++	auto field = reinterpret_cast<GetFieldFn>(FindOwnSymbol(handle, "Trueng_AMXX_GetField_v1", original.dli_fbase));
++	auto legacy = reinterpret_cast<ResolveLegacyFn>(FindOwnSymbol(handle, "Trueng_AMXX_ResolveLegacyField_v1", original.dli_fbase));
++	if (!field || !legacy)
++	{
++		dlclose(handle);
++		print_srvconsole("[Trueng] Game field bridge unavailable: bundled GameDLL does not provide typed field metadata.\n");
++		return;
++	}
++	library = handle;
++	getField = field;
++	resolveLegacy = legacy;
++	print_srvconsole("[Trueng] Typed game field bridge ready from original GameDLL.\n");
++}
++
++bool GetField(const char *className, const char *memberName, TypeDescription *out)
++{
++	if (!getField || !className || !memberName || !out)
++		return false;
++	TruengGameFieldInfo field = {};
++	if (!getField(className, memberName, &field) || field.offset < 0 || field.elementSize <= 0 ||
++		field.count < 0 || field.kind <= TRUENG_FIELD_NONE || field.kind > TRUENG_FIELD_CHARACTER)
++		return false;
++	static_assert(static_cast<int>(FieldType::FIELD_CHARACTER) == TRUENG_FIELD_CHARACTER, "Field bridge type ABI");
++	out->fieldType = static_cast<FieldType>(field.kind);
++	out->fieldOffset = field.offset;
++	out->fieldSize = field.count;
++	out->fieldUnsigned = field.isUnsigned != 0;
++	return true;
++}
++
++int ResolveLegacyField(edict_s *entity, int desktopLinuxByteOffset, int fieldType, int *nativeByteOffset)
++{
++	if (!resolveLegacy || !entity || !nativeByteOffset || desktopLinuxByteOffset < 0)
++		return 0;
++	return resolveLegacy(entity, desktopLinuxByteOffset, fieldType, nativeByteOffset) == 1 ? 1 : 0;
++}
++}
++#endif
+diff --git a/amxmodx/FieldBridge.h b/amxmodx/FieldBridge.h
+new file mode 100644
+index 0000000..9eda808
+--- /dev/null
++++ b/amxmodx/FieldBridge.h
+@@ -0,0 +1,15 @@
++#ifndef TRUENG_AMXX_FIELD_BRIDGE_H
++#define TRUENG_AMXX_FIELD_BRIDGE_H
++
++#include <IGameConfigs.h>
++struct edict_s;
++
++namespace FieldBridge
++{
++void Initialize();
++void Shutdown();
++bool GetField(const char *className, const char *memberName, TypeDescription *out);
++int ResolveLegacyField(edict_s *entity, int desktopLinuxByteOffset, int fieldType, int *nativeByteOffset);
++}
++
++#endif
 diff --git a/amxmodx/GameMenuBridge.cpp b/amxmodx/GameMenuBridge.cpp
 new file mode 100644
 index 0000000..319a0de
@@ -610,10 +954,10 @@ index 0000000..79edfc5
 +#endif
 diff --git a/amxmodx/PawnHandles.cpp b/amxmodx/PawnHandles.cpp
 new file mode 100644
-index 0000000..cc0a21b
+index 0000000..5970cf9
 --- /dev/null
 +++ b/amxmodx/PawnHandles.cpp
-@@ -0,0 +1,140 @@
+@@ -0,0 +1,151 @@
 +#include "PawnHandles.h"
 +#include <climits>
 +#include <vector>
@@ -657,6 +1001,17 @@ index 0000000..cc0a21b
 +	auto iter = state_->entries.find(handle);
 +	if (iter == state_->entries.end() || iter->second.kind != kind
 +		|| (owner && iter->second.owner != owner))
++		return nullptr;
++	return iter->second.pointer;
++}
++
++void *PawnHandleRegistry::FindAccessible(cell handle, PawnHandleKind kind, AMX *owner) const
++{
++	if (!state_)
++		return nullptr;
++	auto iter = state_->entries.find(handle);
++	if (iter == state_->entries.end() || iter->second.kind != kind ||
++		(owner && iter->second.owner && iter->second.owner != owner))
 +		return nullptr;
 +	return iter->second.pointer;
 +}
@@ -756,10 +1111,10 @@ index 0000000..cc0a21b
 +}
 diff --git a/amxmodx/PawnHandles.h b/amxmodx/PawnHandles.h
 new file mode 100644
-index 0000000..09b3793
+index 0000000..7938898
 --- /dev/null
 +++ b/amxmodx/PawnHandles.h
-@@ -0,0 +1,70 @@
+@@ -0,0 +1,84 @@
 +// Opaque Pawn handles keep host pointers out of 32-bit AMX cells.
 +#ifndef AMXX_PAWN_HANDLES_H
 +#define AMXX_PAWN_HANDLES_H
@@ -777,6 +1132,17 @@ index 0000000..09b3793
 +	CvarHook,
 +	ArrayString,
 +	DebugTrace,
++	TraceResult,
++	KeyValue,
++	ClientData,
++	EntityState,
++	UserCmd,
++	InfoBuffer,
++	VisibilitySet,
++	HamHook,
++	NativePointer,
++	HamItemInfo,
++	MemberFunction,
 +};
 +
 +class PawnHandleRegistry
@@ -797,6 +1163,9 @@ index 0000000..09b3793
 +	cell FindOrCreate(void *pointer, PawnHandleKind kind, AMX *owner = nullptr,
 +		const void *lifetime = nullptr);
 +	void *Find(cell handle, PawnHandleKind kind, AMX *owner = nullptr) const;
++	// Module callback handles are borrowed with owner=nullptr. They remain
++	// accessible to the executing plugin only while their scope is alive.
++	void *FindAccessible(cell handle, PawnHandleKind kind, AMX *owner) const;
 +	bool Remove(cell handle, PawnHandleKind kind, AMX *owner = nullptr);
 +	void RemoveOwner(AMX *owner);
 +	void RemoveOwnerKind(AMX *owner, PawnHandleKind kind);
@@ -829,6 +1198,136 @@ index 0000000..09b3793
 +
 +extern PawnHandleRegistry g_PawnHandles;
 +
++#endif
+diff --git a/amxmodx/TruengEngineBridge.cpp b/amxmodx/TruengEngineBridge.cpp
+new file mode 100644
+index 0000000..f7c4e4e
+--- /dev/null
++++ b/amxmodx/TruengEngineBridge.cpp
+@@ -0,0 +1,102 @@
++#include "amxmodx.h"
++#include "TruengEngineBridge.h"
++#include "PawnHandles.h"
++
++#if defined(__ANDROID__)
++#include <dlfcn.h>
++
++namespace TruengEngineBridge
++{
++namespace
++{
++void *library = nullptr;
++TruengSetCvarHookFn setCvarHook = nullptr;
++TruengSetDropHooksFn setDropHooks = nullptr;
++TruengSetPrivateFreeHookFn setPrivateFreeHook = nullptr;
++
++void OnPrivateFree(void *privateData)
++{
++	g_PawnHandles.RemoveLifetime(privateData);
++}
++
++void *ResolveOwned(void *handle, void *base, const char *name)
++{
++	void *symbol = dlsym(handle, name);
++	Dl_info resolved = {};
++	if (!symbol || !dladdr(symbol, &resolved) || resolved.dli_fbase != base)
++		return nullptr;
++	return symbol;
++}
++}
++
++bool Available()
++{
++	return library && setCvarHook && setDropHooks && setPrivateFreeHook;
++}
++
++bool SetCvarHook(TruengCvarHookFn hook)
++{
++	return setCvarHook && setCvarHook(hook) == 1;
++}
++
++bool SetDropHooks(TruengDropPreFn before, TruengDropPostFn after)
++{
++	return setDropHooks && setDropHooks(before, after) == 1;
++}
++
++void Shutdown()
++{
++	if (setCvarHook)
++		setCvarHook(nullptr);
++	if (setDropHooks)
++		setDropHooks(nullptr, nullptr);
++	if (setPrivateFreeHook)
++		setPrivateFreeHook(nullptr);
++	setCvarHook = nullptr;
++	setDropHooks = nullptr;
++	setPrivateFreeHook = nullptr;
++	if (library)
++		dlclose(library);
++	library = nullptr;
++}
++
++bool Initialize()
++{
++	Shutdown();
++	// Metamod passes through the original pfnCvar_DirectSet unchanged. Resolve
++	// against that exact DSO, never an unrelated RTLD_DEFAULT symbol.
++	Dl_info engine = {};
++	if (!g_engfuncs.pfnCvar_DirectSet
++		|| !dladdr(reinterpret_cast<void *>(g_engfuncs.pfnCvar_DirectSet), &engine)
++		|| !engine.dli_fbase || !engine.dli_fname || !engine.dli_fname[0])
++	{
++		AMXXLOG_Log("Trueng engine hooks unavailable: original engine could not be identified.");
++		return false;
++	}
++	void *handle = dlopen(engine.dli_fname, RTLD_NOW | RTLD_LOCAL);
++	if (!handle)
++	{
++		AMXXLOG_Log("Trueng engine hooks unavailable: %s", dlerror());
++		return false;
++	}
++	auto cvar = reinterpret_cast<TruengSetCvarHookFn>(
++		ResolveOwned(handle, engine.dli_fbase, "Trueng_AMXX_SetCvarHook_v1"));
++	auto drop = reinterpret_cast<TruengSetDropHooksFn>(
++		ResolveOwned(handle, engine.dli_fbase, "Trueng_AMXX_SetDropHooks_v1"));
++	auto privateFree = reinterpret_cast<TruengSetPrivateFreeHookFn>(
++		ResolveOwned(handle, engine.dli_fbase, "Trueng_AMXX_SetPrivateFreeHook_v1"));
++	if (!cvar || !drop || !privateFree || privateFree(OnPrivateFree) != 1)
++	{
++		AMXXLOG_Log("Trueng engine hooks unavailable: the bundled engine API is missing.");
++		dlclose(handle);
++		return false;
++	}
++	library = handle;
++	setCvarHook = cvar;
++	setDropHooks = drop;
++	setPrivateFreeHook = privateFree;
++	print_srvconsole("[Trueng] Engine cvar and disconnect hooks ready.\n");
++	return true;
++}
++}
++#endif
+diff --git a/amxmodx/TruengEngineBridge.h b/amxmodx/TruengEngineBridge.h
+new file mode 100644
+index 0000000..68596ea
+--- /dev/null
++++ b/amxmodx/TruengEngineBridge.h
+@@ -0,0 +1,16 @@
++#ifndef TRUENG_AMXX_ENGINE_BRIDGE_H
++#define TRUENG_AMXX_ENGINE_BRIDGE_H
++
++#if defined(__ANDROID__)
++#include <trueng_engine_api.h>
++
++namespace TruengEngineBridge
++{
++bool Initialize();
++void Shutdown();
++bool Available();
++bool SetCvarHook(TruengCvarHookFn hook);
++bool SetDropHooks(TruengDropPreFn before, TruengDropPostFn after);
++}
++#endif
 +#endif
 diff --git a/amxmodx/amx.cpp b/amxmodx/amx.cpp
 index 93f38b6..9d14ae9 100755
@@ -2588,20 +3087,34 @@ index 2091163..a535f3f 100644
  
  // native CloseGameConfigFile(&GameConfig:handle);
 diff --git a/amxmodx/meta_api.cpp b/amxmodx/meta_api.cpp
-index 3fa3267..0344ac5 100755
+index 3fa3267..f243988 100755
 --- a/amxmodx/meta_api.cpp
 +++ b/amxmodx/meta_api.cpp
-@@ -34,6 +34,9 @@
+@@ -34,6 +34,12 @@
  #include "CoreConfig.h"
  #include <resdk/mod_rehlds_api.h>
  #include <amtl/am-utility.h>
 +#include <string>
 +#include "PawnHandles.h"
 +#include "GameMenuBridge.h"
++#include "FieldBridge.h"
++#include "TruengEngineBridge.h"
++#include "AmxxRuntimeStatus.h"
  
  plugin_info_t Plugin_info =
  {
-@@ -340,8 +343,42 @@ int	C_InconsistentFile(const edict_t *player, const char *filename, char *discon
+@@ -128,6 +134,10 @@ CDetour *DropClientDetour;
+ bool g_isDropClientHookEnabled = false;
+ bool g_isDropClientHookAvailable = false;
+ void SV_DropClient_RH(IRehldsHook_SV_DropClient *chain, IGameClient *cl, bool crash, const char *format);
++#if defined(__ANDROID__)
++static void *TruengDropClientBefore(void *entity, int crash);
++static void TruengDropClientAfter(void *context, int crash);
++#endif
+ 
+ cvar_t init_amxmodx_version = {"amxmodx_version", "", FCVAR_SERVER | FCVAR_SPONLY};
+ cvar_t init_amxmodx_modules = {"amxmodx_modules", "", FCVAR_SPONLY};
+@@ -340,8 +350,44 @@ int	C_InconsistentFile(const edict_t *player, const char *filename, char *discon
  	RETURN_META_VALUE(MRES_IGNORED, FALSE);
  }
  
@@ -2623,6 +3136,8 @@ index 3fa3267..0344ac5 100755
 +		{"amxx_datadir", "/data", {}}, {"amxmodx_datadir", "/data", {}},
 +		{"amxx_logs", "/logs", {}}, {"amx_logdir", "/logs", {}},
 +		{"amxx_vault", "/configs/vault.ini", {}},
++		{"csstats", "/data/csstats.dat", {}},
++		{"csstats_score", "/data/csstats.amxx", {}},
 +		{"amx_langdir", "/data/amxmod-lang", {}}
 +	};
 +	for (auto &entry : entries)
@@ -2644,7 +3159,7 @@ index 3fa3267..0344ac5 100755
  	const char* b = LOCALINFO((char*)name);
  
  	if (b == 0 || *b == 0)
-@@ -354,12 +391,7 @@ const char*	get_localinfo(const char* name, const char* def)
+@@ -354,12 +400,7 @@ const char*	get_localinfo(const char* name, const char* def)
  
  const char*	get_localinfo_r(const char *name, const char *def, char buffer[], size_t maxlength)
  {
@@ -2658,7 +3173,51 @@ index 3fa3267..0344ac5 100755
  
  	ke::SafeSprintf(buffer, maxlength, "%s", b);
  
-@@ -791,6 +823,7 @@ void C_ServerDeactivate_Post()
+@@ -652,6 +693,9 @@ void C_ServerActivate(edict_t *pEdictList, int edictCount, int clientMax)
+ 	{
+ 		if (!g_isDropClientHookEnabled)
+ 		{
++#if defined(__ANDROID__)
++			g_isDropClientHookEnabled = TruengEngineBridge::SetDropHooks(TruengDropClientBefore, TruengDropClientAfter);
++#else
+ 			if (RehldsApi)
+ 			{
+ 				RehldsHookchains->SV_DropClient()->registerHook(SV_DropClient_RH);
+@@ -661,6 +705,7 @@ void C_ServerActivate(edict_t *pEdictList, int edictCount, int clientMax)
+ 				DropClientDetour->EnableDetour();
+ 			}
+ 			g_isDropClientHookEnabled = true;
++#endif
+ 		}
+ 	}
+ 
+@@ -701,6 +746,7 @@ void C_ServerActivate_Post(edict_t *pEdictList, int edictCount, int clientMax)
+ #endif
+ 
+ 	g_activated = true;
++	TruengAMXXStatus::Update(true);
+ 
+ 	RETURN_META(MRES_IGNORED);
+ }
+@@ -744,6 +790,9 @@ void C_ServerDeactivate()
+ 	{
+ 		if (g_isDropClientHookEnabled)
+ 		{
++#if defined(__ANDROID__)
++			TruengEngineBridge::SetDropHooks(nullptr, nullptr);
++#else
+ 			if (RehldsApi)
+ 			{
+ 				RehldsHookchains->SV_DropClient()->unregisterHook(SV_DropClient_RH);
+@@ -752,6 +801,7 @@ void C_ServerDeactivate()
+ 			{
+ 				DropClientDetour->DisableDetour();
+ 			}
++#endif
+ 			g_isDropClientHookEnabled = false;
+ 		}
+ 	}
+@@ -791,6 +841,7 @@ void C_ServerDeactivate_Post()
  	g_vault.clear();
  	g_xvars.clear();
  	g_plugins.clear();
@@ -2666,7 +3225,42 @@ index 3fa3267..0344ac5 100755
  	g_langMngr.Clear();
  
  	ArrayHandles.clear();
-@@ -1605,7 +1638,7 @@ void C_CvarValue2(const edict_t *pEdict, int requestId, const char *cvar, const
+@@ -997,6 +1048,25 @@ void SV_DropClient_PostHook(CPlayer *pPlayer, qboolean crash, const char *buffer
+ 	}
+ }
+ 
++#if defined(__ANDROID__)
++static void *TruengDropClientBefore(void *entity, int crash)
++{
++	// Xash's public drop operation has no reason argument. Report an empty
++	// reason with maximum length zero rather than exposing an invented buffer.
++	char reason[1] = {0};
++	return SV_DropClient_PreHook(static_cast<edict_t *>(entity), crash, reason, sizeof(reason));
++}
++
++static void TruengDropClientAfter(void *context, int crash)
++{
++	auto player = static_cast<CPlayer *>(context);
++	// A crash/connection-phase drop can skip the GameDLL's ClientDisconnect.
++	if (player && player->ingame)
++		--g_players_num;
++	SV_DropClient_PostHook(player, crash, "");
++}
++#endif
++
+ // void SV_DropClient(client_t *cl, qboolean crash, const char *fmt, ...);
+ DETOUR_DECL_STATIC3_VAR(SV_DropClient, void, void*, cl, qboolean, crash, const char*, format)
+ {
+@@ -1255,6 +1325,8 @@ void C_ClientCommand(edict_t *pEntity)
+ 
+ void C_StartFrame_Post(void)
+ {
++	if (g_activated)
++		TruengAMXXStatus::Update();
+ 	if (g_auth_time < gpGlobals->time)
+ 	{
+ 		g_auth_time = gpGlobals->time + 0.7f;
+@@ -1605,7 +1677,7 @@ void C_CvarValue2(const edict_t *pEdict, int requestId, const char *cvar, const
  	RETURN_META(MRES_HANDLED);
  }
  
@@ -2675,7 +3269,46 @@ index 3fa3267..0344ac5 100755
  {
  	gpMetaUtilFuncs = pMetaUtilFuncs;
  	*pPlugInfo = &Plugin_info;
-@@ -1741,11 +1774,11 @@ C_DLLEXPORT	int	Meta_Attach(PLUG_LOADTIME now, META_FUNCTIONS *pFunctionTable, m
+@@ -1660,6 +1732,9 @@ C_DLLEXPORT	int	Meta_Attach(PLUG_LOADTIME now, META_FUNCTIONS *pFunctionTable, m
+ 
+ 	memcpy(pFunctionTable, &gMetaFunctionTable, sizeof(META_FUNCTIONS));
+ 	gpGamedllFuncs=pGamedllFuncs;
++#if defined(__ANDROID__)
++	FieldBridge::Initialize();
++#endif
+ 
+ 	Module_CacheFunctions();
+ 
+@@ -1717,6 +1792,16 @@ C_DLLEXPORT	int	Meta_Attach(PLUG_LOADTIME now, META_FUNCTIONS *pFunctionTable, m
+ 	g_log_dir = get_localinfo("amxx_logs", "addons/amxmodx/logs");
+ 	g_log.SetLogType("amxx_logging");
+ 
++#if defined(__ANDROID__)
++	TruengEngineBridge::Initialize();
++	// CSX reads these through the engine's LOCALINFO API, outside the core's
++	// path accessor. Keep ranking and its calculator in the persistent root.
++	if (const char *path = TruengLocalPath("csstats"))
++		SET_LOCALINFO(const_cast<char *>("csstats"), const_cast<char *>(path));
++	if (const char *path = TruengLocalPath("csstats_score"))
++		SET_LOCALINFO(const_cast<char *>("csstats_score"), const_cast<char *>(path));
++#endif
++
+ 	// ###### Now attach metamod modules
+ 	// This will also call modules Meta_Query and Meta_Attach functions
+ 	loadModules(get_localinfo("amxx_modules", "addons/amxmodx/configs/modules.ini"), now);
+@@ -1727,6 +1812,11 @@ C_DLLEXPORT	int	Meta_Attach(PLUG_LOADTIME now, META_FUNCTIONS *pFunctionTable, m
+ 
+ 	ConfigManager.OnAmxxStartup();
+ 
++#if defined(__ANDROID__)
++	g_isDropClientHookAvailable = TruengEngineBridge::Available();
++	g_isDropClientHookEnabled = g_isDropClientHookAvailable
++		&& TruengEngineBridge::SetDropHooks(TruengDropClientBefore, TruengDropClientAfter);
++#else
+ 	if (RehldsApi_Init())
+ 	{
+ 		RehldsHookchains->SV_DropClient()->registerHook(SV_DropClient_RH);
+@@ -1741,11 +1831,11 @@ C_DLLEXPORT	int	Meta_Attach(PLUG_LOADTIME now, META_FUNCTIONS *pFunctionTable, m
  		{
  			const char* raw = CommonConfig->GetKeyValue("EngineType");
  
@@ -2689,7 +3322,7 @@ index 3fa3267..0344ac5 100755
  			{
  				g_EngineType = EngineType::Svengine;
  			}
-@@ -1755,7 +1788,9 @@ C_DLLEXPORT	int	Meta_Attach(PLUG_LOADTIME now, META_FUNCTIONS *pFunctionTable, m
+@@ -1755,7 +1845,9 @@ C_DLLEXPORT	int	Meta_Attach(PLUG_LOADTIME now, META_FUNCTIONS *pFunctionTable, m
  			}
  
  			DropClientDetour = DETOUR_CREATE_STATIC_FIXED(SV_DropClient, address);
@@ -2700,7 +3333,11 @@ index 3fa3267..0344ac5 100755
  		}
  		else
  		{
-@@ -1767,6 +1802,12 @@ C_DLLEXPORT	int	Meta_Attach(PLUG_LOADTIME now, META_FUNCTIONS *pFunctionTable, m
+@@ -1764,9 +1856,16 @@ C_DLLEXPORT	int	Meta_Attach(PLUG_LOADTIME now, META_FUNCTIONS *pFunctionTable, m
+ 		}
+ 	}
+ 
++#endif
  	g_CvarManager.CreateCvarHook();
  
  	GET_IFACE<IFileSystem>("filesystem_stdio", g_FileSystem, FILESYSTEM_INTERFACE_VERSION);
@@ -2713,7 +3350,7 @@ index 3fa3267..0344ac5 100755
  
  	return (TRUE);
  }
-@@ -1797,6 +1838,7 @@ C_DLLEXPORT	int	Meta_Detach(PLUG_LOADTIME now, PL_UNLOAD_REASON	reason)
+@@ -1797,6 +1896,7 @@ C_DLLEXPORT	int	Meta_Detach(PLUG_LOADTIME now, PL_UNLOAD_REASON	reason)
  	g_vault.clear();
  	g_xvars.clear();
  	g_plugins.clear();
@@ -2721,27 +3358,56 @@ index 3fa3267..0344ac5 100755
  	g_langMngr.Clear();
  
  	ArrayHandles.clear();
-@@ -1837,6 +1879,9 @@ C_DLLEXPORT	int	Meta_Detach(PLUG_LOADTIME now, PL_UNLOAD_REASON	reason)
+@@ -1822,6 +1922,9 @@ C_DLLEXPORT	int	Meta_Detach(PLUG_LOADTIME now, PL_UNLOAD_REASON	reason)
+ 
+ 	if (g_isDropClientHookAvailable)
+ 	{
++#if defined(__ANDROID__)
++		TruengEngineBridge::SetDropHooks(nullptr, nullptr);
++#else
+ 		if (RehldsApi)
+ 		{
+ 			if (g_isDropClientHookEnabled)
+@@ -1833,10 +1936,17 @@ C_DLLEXPORT	int	Meta_Detach(PLUG_LOADTIME now, PL_UNLOAD_REASON	reason)
+ 		{
+ 			DropClientDetour->Destroy();
+ 		}
++#endif
+ 		g_isDropClientHookAvailable = false;
  		g_isDropClientHookEnabled = false;
  	}
  
 +#if defined(__ANDROID__)
++	g_CvarManager.DestroyHook();
++	TruengEngineBridge::Shutdown();
++	FieldBridge::Shutdown();
 +	TruengGameMenuBridge::Shutdown();
 +#endif
  	return (TRUE);
  }
  
-@@ -1972,4 +2017,3 @@ C_DLLEXPORT int GetNewDLLFunctions(NEW_DLL_FUNCTIONS *pNewFunctionTable, int *in
+@@ -1971,5 +2081,5 @@ C_DLLEXPORT int GetNewDLLFunctions(NEW_DLL_FUNCTIONS *pNewFunctionTable, int *in
+ 
  	return 1;
  }
++
  #endif
 - 
 \ No newline at end of file
 diff --git a/amxmodx/modules.cpp b/amxmodx/modules.cpp
-index 068b8d0..eefbca7 100755
+index 068b8d0..6752192 100755
 --- a/amxmodx/modules.cpp
 +++ b/amxmodx/modules.cpp
-@@ -589,6 +589,7 @@ int unload_amxscript(AMX* amx, void** program)
+@@ -31,6 +31,8 @@
+ #include "trie_natives.h"
+ #include "CDataPack.h"
+ #include "CGameConfigs.h"
++#include "PawnHandles.h"
++#include "FieldBridge.h"
+ #include <amtl/os/am-path.h>
+ 
+ ke::InlineList<CModule> g_modules;
+@@ -589,6 +591,7 @@ int unload_amxscript(AMX* amx, void** program)
  	}
  
  	char *prg = (char *)*program;
@@ -2749,7 +3415,7 @@ index 068b8d0..eefbca7 100755
  
  	if (!prg)
  		return AMX_ERR_NONE;
-@@ -690,14 +691,23 @@ void get_modname(char* buffer)
+@@ -690,14 +693,38 @@ void get_modname(char* buffer)
  	strcpy(buffer, g_mod_name.chars());
  }
  
@@ -2757,6 +3423,21 @@ index 068b8d0..eefbca7 100755
 +{
 +	char path[PLATFORM_MAX_PATH];
 +	ke::path::FormatVa(path, sizeof(path), fmt, args);
++#if defined(__ANDROID__)
++	const char *relative = path;
++	while (relative[0] == '.' && relative[1] == '/')
++		relative += 2;
++	static const char prefix[] = "addons/amxmodx";
++	constexpr size_t prefixLength = sizeof(prefix) - 1;
++	const char *privateRoot = getenv("TRUENG_AMXX_ROOT");
++	if (privateRoot && privateRoot[0] == '/' &&
++		strncmp(relative, prefix, prefixLength) == 0 &&
++		(relative[prefixLength] == '\0' || relative[prefixLength] == '/'))
++	{
++		ke::path::Format(buffer, maxlen, "%s%s", privateRoot, relative + prefixLength);
++		return;
++	}
++#endif
 +	if (path[0] == '/')
 +		ke::path::Format(buffer, maxlen, "%s", path);
 +	else
@@ -2775,7 +3456,7 @@ index 068b8d0..eefbca7 100755
  	va_end(argptr);
  
  	return string;
-@@ -705,11 +715,9 @@ char *build_pathname(const char *fmt, ...)
+@@ -705,11 +732,9 @@ char *build_pathname(const char *fmt, ...)
  
  char *build_pathname_r(char *buffer, size_t maxlen, const char *fmt, ...)
  {
@@ -2788,8 +3469,172 @@ index 068b8d0..eefbca7 100755
  	va_end (argptr);
  
  	return buffer;
+@@ -730,6 +755,57 @@ char *build_pathname_addons(const char *fmt, ...)
+ 
+ bool ConvertModuleName(const char *pathString, char *path)
+ {
++#if defined(__ANDROID__)
++	*path = '\0';
++	const char *directory = getenv("TRUENG_AMXX_MODULE_DIR");
++	if (!directory || directory[0] != '/' || !pathString || !*pathString)
++		return false;
++
++	// Only bundled native libraries can be loaded by Android. Accept usual
++	// modules.ini names, including desktop suffixes, and select this process's
++	// ABI from the app's native library directory.
++	const char *filename = pathString;
++	for (const char *p = pathString; *p; ++p)
++	{
++		if (*p == '/' || *p == '\\')
++			filename = p + 1;
++	}
++	char name[64];
++	if (!*filename || strlen(filename) >= sizeof(name))
++		return false;
++	strncopy(name, filename, sizeof(name));
++	char *suffix = strstr(name, "_amxx");
++	char *begin = name;
++	if (suffix)
++	{
++		*suffix = '\0';
++		if (strncmp(begin, "lib", 3) == 0)
++			begin += 3;
++	}
++	else if (char *extension = strchr(name, '.'))
++	{
++		*extension = '\0';
++	}
++	if (!*begin)
++		return false;
++	for (const char *p = begin; *p; ++p)
++	{
++		if (!((*p >= 'a' && *p <= 'z') || (*p >= '0' && *p <= '9') || *p == '_'))
++			return false;
++	}
++#if defined(__aarch64__)
++	const char *arch = "arm64";
++#elif defined(__arm__)
++	const char *arch = "armv7l";
++#elif defined(__i386__)
++	const char *arch = "i386";
++#else
++#error Unsupported Android AMXX module architecture
++#endif
++	int length = snprintf(path, PLATFORM_MAX_PATH, "%s/lib%s_amxx_android_%s.so",
++		directory, begin, arch);
++	return length > 0 && static_cast<size_t>(length) < PLATFORM_MAX_PATH;
++#else
+ 	char local[PLATFORM_MAX_PATH];
+ 
+ 	strncopy(local, pathString, sizeof(local));
+@@ -817,6 +893,7 @@ bool ConvertModuleName(const char *pathString, char *path)
+ 	ke::SafeSprintf(path + length, PLATFORM_MAX_PATH - length, ".%s", PLATFORM_LIB_EXT);
+ 
+ 	return true;
++#endif
+ }
+ 
+ bool LoadModule(const char *shortname, PLUG_LOADTIME now, bool simplify, bool noFileBail)
+@@ -824,6 +901,13 @@ bool LoadModule(const char *shortname, PLUG_LOADTIME now, bool simplify, bool no
+ 	char pathString[PLATFORM_MAX_PATH];
+ 	char path[PLATFORM_MAX_PATH];
+ 
++#if defined(__ANDROID__)
++	if (!ConvertModuleName(shortname, path))
++	{
++		report_error(1, "[AMXX] Cannot resolve bundled Android module \"%s\"", shortname);
++		return false;
++	}
++#else
+ 	build_pathname_r(
+ 		pathString,
+ 		sizeof(pathString),
+@@ -838,6 +922,7 @@ bool LoadModule(const char *shortname, PLUG_LOADTIME now, bool simplify, bool no
+ 	} else {
+ 		strncopy(path, pathString, sizeof(path));
+ 	}
++#endif
+ 
+ 	if (noFileBail)
+ 	{
+@@ -909,12 +994,18 @@ bool LoadModule(const char *shortname, PLUG_LOADTIME now, bool simplify, bool no
+ 
+ 	if (module->IsMetamod())
+ 	{
++#if !defined(__ANDROID__)
+ 		char *mmpathname = build_pathname_addons(
+ 							"%s/%s",
+ 							get_localinfo("amxx_modulesdir", "addons/amxmodx/modules"),
+ 							shortname);
+ 		ConvertModuleName(mmpathname, path);
+-		module->attachMetamod(path, now);
++#endif
++		if (!module->attachMetamod(path, now))
++		{
++			report_error(1, "[AMXX] Metamod could not attach module (file \"%s\")", path);
++			return false;
++		}
+ 	}
+ 
+ 	bool retVal = module->attachModule();
+@@ -1751,6 +1842,43 @@ IGameConfigManager *MNF_GetConfigManager()
+ 	return &ConfigManager;
+ }
+ 
++// Module-owned objects use the same typed, lifetime-aware handles as the
++// core. Native pointers must never be squeezed into a 32-bit Pawn cell.
++static bool ValidNativeHandleKind(int kind)
++{
++	return kind >= static_cast<int>(PawnHandleKind::TraceResult) &&
++		kind <= static_cast<int>(PawnHandleKind::MemberFunction);
++}
++
++cell MNF_CreateNativeHandle(void *pointer, int kind, AMX *owner,
++	void (*destroy)(void *), const void *lifetime)
++{
++	if (!ValidNativeHandleKind(kind))
++		return 0;
++	return g_PawnHandles.Create(pointer, static_cast<PawnHandleKind>(kind),
++		owner, destroy, lifetime);
++}
++
++void *MNF_GetNativeHandle(cell handle, int kind, AMX *owner)
++{
++	if (!ValidNativeHandleKind(kind))
++		return nullptr;
++	return g_PawnHandles.FindAccessible(handle, static_cast<PawnHandleKind>(kind), owner);
++}
++
++int MNF_ReleaseNativeHandle(cell handle, int kind, AMX *owner)
++{
++	if (!ValidNativeHandleKind(kind))
++		return 0;
++	return g_PawnHandles.Remove(handle, static_cast<PawnHandleKind>(kind), owner) ? 1 : 0;
++}
++
++void MNF_ReleaseNativeHandleLifetime(const void *lifetime)
++{
++	if (lifetime)
++		g_PawnHandles.RemoveLifetime(lifetime);
++}
++
+ void Module_CacheFunctions()
+ {
+ 	REGISTER_FUNC("BuildPathname", build_pathname)
+@@ -1764,6 +1892,11 @@ void Module_CacheFunctions()
+ 	REGISTER_FUNC("RegisterFunction", MNF_RegisterFunction);
+ 	REGISTER_FUNC("RegisterFunctionEx", MNF_RegisterFunctionEx);
+ 	REGISTER_FUNC("GetConfigManager", MNF_GetConfigManager);
++	REGISTER_FUNC("CreateNativeHandle", MNF_CreateNativeHandle);
++	REGISTER_FUNC("GetNativeHandle", MNF_GetNativeHandle);
++	REGISTER_FUNC("ReleaseNativeHandle", MNF_ReleaseNativeHandle);
++	REGISTER_FUNC("ReleaseNativeHandleLifetime", MNF_ReleaseNativeHandleLifetime);
++	REGISTER_FUNC("ResolveLegacyField", FieldBridge::ResolveLegacyField);
+ 
+ 	// Amx scripts loading / unloading / managing
+ 	REGISTER_FUNC("GetAmxScript", MNF_GetAmxScript)
 diff --git a/amxmodx/natives.cpp b/amxmodx/natives.cpp
-index d5ae1c7..d3e604e 100755
+index d5ae1c7..dc1187d 100755
 --- a/amxmodx/natives.cpp
 +++ b/amxmodx/natives.cpp
 @@ -67,7 +67,7 @@ int amxx_DynaCallback(int idx, AMX *amx, cell *params)
@@ -2801,7 +3646,63 @@ index d5ae1c7..d3e604e 100755
  	regnative *pSaveNative = g_pCurNative;
  	int saveError = g_CurError;
  
-@@ -149,6 +149,27 @@ int amxx_DynaCallback(int idx, AMX *amx, cell *params)
+@@ -86,25 +86,33 @@ int amxx_DynaCallback(int idx, AMX *amx, cell *params)
+ 
+ 	int err = 0;
+ 	cell ret = 0;
++	const cell savedStack = pNative->amx->stk;
++	const int savedParamCount = pNative->amx->paramcount;
++	for (int i = numParams; i >= 0; --i)
++		g_Params[i] = params[i];
+ 	if (pNative->style == 0)
+ 	{
+-		amx_Push(pNative->amx, numParams);
+-		amx_Push(pNative->amx, pPlugin->getId());
+-		for (int i=numParams; i>=0; i--)
+-		{
+-			g_Params[i] = params[i];
+-		}
++		err = amx_Push(pNative->amx, numParams);
++		if (err == AMX_ERR_NONE)
++			err = amx_Push(pNative->amx, pPlugin->getId());
+ 	} else if (pNative->style == 1) {
+-		/**
+-		 * use dJeyL's system .. very clever!
+-		 * NOTE: clever, but doesn't work at all since the JIT does bounds checking
+-		 * this should REALLY be deprecated
+-		 */
++		// By-value arguments, including Float bit patterns, are ordinary Pawn
++		// cells. No host pointers or executable stubs are needed by this path.
++		// Cross-AMX references still require param_convert, which the portable
++		// interpreter explicitly rejects rather than fabricating an address.
+ 		for (int i=numParams; i>=1; i--)
+ 		{
+-			amx_Push(pNative->amx, params[i]);
++			err = amx_Push(pNative->amx, params[i]);
++			if (err != AMX_ERR_NONE)
++				break;
+ 		}
+ 	}
++	if (err != AMX_ERR_NONE)
++	{
++		// Do not leave a partial argument frame in the provider on failure.
++		pNative->amx->stk = savedStack;
++		pNative->amx->paramcount = savedParamCount;
++	}
+ 
+ 	Debugger *pDebugger = (Debugger *)pNative->amx->userdata[UD_DEBUGGER];
+ 	if (pDebugger)
+@@ -112,7 +120,8 @@ int amxx_DynaCallback(int idx, AMX *amx, cell *params)
+ 		pDebugger->BeginExec();
+ 	}
+ 
+-	err = amx_ExecPerf(pNative->amx, &ret, pNative->func);
++	if (err == AMX_ERR_NONE)
++		err = amx_ExecPerf(pNative->amx, &ret, pNative->func);
+ 	if (err != AMX_ERR_NONE)
+ 	{
+ 		if (pDebugger && pDebugger->ErrorExists())
+@@ -149,6 +158,27 @@ int amxx_DynaCallback(int idx, AMX *amx, cell *params)
  	return ret;
  }
  
@@ -2829,7 +3730,7 @@ index d5ae1c7..d3e604e 100755
  AMX_NATIVE_INFO *BuildNativeTable()
  {
  	if (g_RegNatives.length() < 1)
-@@ -164,7 +185,11 @@ AMX_NATIVE_INFO *BuildNativeTable()
+@@ -164,7 +194,11 @@ AMX_NATIVE_INFO *BuildNativeTable()
  	{
  		pNative = g_RegNatives[i];
  		info.name = pNative->name.chars();
@@ -2841,7 +3742,7 @@ index d5ae1c7..d3e604e 100755
  		pNatives[i] = info;
  	}
  	pNatives[g_RegNatives.length()].name = NULL;
-@@ -402,6 +427,11 @@ static cell AMX_NATIVE_CALL vdformat(AMX *amx, cell *params)
+@@ -402,6 +436,11 @@ static cell AMX_NATIVE_CALL vdformat(AMX *amx, cell *params)
  //I've no idea how he thought of this, but it's great.  No idea how well it works.
  static cell AMX_NATIVE_CALL param_convert(AMX *amx, cell *params)
  {
@@ -2853,7 +3754,7 @@ index d5ae1c7..d3e604e 100755
  	if (!g_pCurNative || (g_pCurNative->amx != amx))
  	{
  		LogError(amx, AMX_ERR_NATIVE, "Not currently in a dynamic native");
-@@ -422,6 +452,7 @@ static cell AMX_NATIVE_CALL param_convert(AMX *amx, cell *params)
+@@ -422,6 +461,7 @@ static cell AMX_NATIVE_CALL param_convert(AMX *amx, cell *params)
  	* (cell *)(data+(int)amx->frm+(p+2)*sizeof(cell)) -= (cell)data-(cell)realdata;
  
  	return 1;
@@ -2861,14 +3762,14 @@ index d5ae1c7..d3e604e 100755
  }
  
  static cell AMX_NATIVE_CALL register_library(AMX *amx, cell *params)
-@@ -437,8 +468,17 @@ static cell AMX_NATIVE_CALL register_library(AMX *amx, cell *params)
+@@ -437,8 +477,17 @@ static cell AMX_NATIVE_CALL register_library(AMX *amx, cell *params)
  //register_native(const name[], const handler[])
  static cell AMX_NATIVE_CALL register_native(AMX *amx, cell *params)
  {
 +#if AMX_PORTABLE_C
-+	if (params[3] != 0)
++	if (params[3] != 0 && params[3] != 1)
 +	{
-+		LogError(amx, AMX_ERR_NATIVE, "The portable interpreter supports style 0 dynamic natives only");
++		LogError(amx, AMX_ERR_NATIVE, "Dynamic native style must be 0 or 1; style 1 supports by-value arguments only on the portable interpreter");
 +		amx_RaiseError(amx, AMX_ERR_NATIVE);
 +		return 0;
 +	}
@@ -2879,7 +3780,7 @@ index d5ae1c7..d3e604e 100755
  
  	g_Initialized = true;
  
-@@ -457,6 +497,9 @@ static cell AMX_NATIVE_CALL register_native(AMX *amx, cell *params)
+@@ -457,6 +506,9 @@ static cell AMX_NATIVE_CALL register_native(AMX *amx, cell *params)
  	pNative->amx = amx;
  	pNative->func = idx;
  	
@@ -2889,7 +3790,7 @@ index d5ae1c7..d3e604e 100755
  	//we'll apply a safety buffer too
  	//make our function
  	int size = amxx_DynaCodesize();
-@@ -476,6 +519,7 @@ static cell AMX_NATIVE_CALL register_native(AMX *amx, cell *params)
+@@ -476,6 +528,7 @@ static cell AMX_NATIVE_CALL register_native(AMX *amx, cell *params)
  	int id = (int)g_RegNatives.length();
  	
  	amxx_DynaMake(pNative->pfn, id);
@@ -2897,7 +3798,7 @@ index d5ae1c7..d3e604e 100755
  	pNative->func = idx;
  	pNative->style = params[3];
  
-@@ -491,10 +535,12 @@ void ClearPluginLibraries()
+@@ -491,10 +544,12 @@ void ClearPluginLibraries()
  	ClearLibraries(LibSource_Plugin);
  	for (size_t i=0; i<g_RegNatives.length(); i++)
  	{
@@ -2985,6 +3886,3915 @@ index f8d4061..cf652c1 100755
      #endif
    #elif PAWN_CELL_SIZE==64
      add_constant("cellbits",64,sGLOBAL,0);
+diff --git a/modules/cstrike/cstrike/CstrikeDatas.h b/modules/cstrike/cstrike/CstrikeDatas.h
+index 81a0297..1b8051d 100644
+--- a/modules/cstrike/cstrike/CstrikeDatas.h
++++ b/modules/cstrike/cstrike/CstrikeDatas.h
+@@ -202,6 +202,7 @@ enum usp_e
+ /**
+  * States of gameplay zones.
+  */
++#if !defined(SIGNAL_BUY)
+ enum SignalState
+ {
+ 	SIGNAL_BUY       = (1 << 0),
+@@ -210,6 +211,7 @@ enum SignalState
+ 	SIGNAL_ESCAPE    = (1 << 3),
+ 	SIGNAL_VIPSAFETY = (1 << 4),
+ };
++#endif
+ 
+ /**
+  * Default team indexes.
+diff --git a/modules/cstrike/cstrike/CstrikeHacks.cpp b/modules/cstrike/cstrike/CstrikeHacks.cpp
+index 2e0f27a..d40b0d4 100644
+--- a/modules/cstrike/cstrike/CstrikeHacks.cpp
++++ b/modules/cstrike/cstrike/CstrikeHacks.cpp
+@@ -80,6 +80,13 @@ void InitializeHacks()
+ 	HasReHlds    = RehldsApi_Init();
+ 	HasReGameDll = RegamedllApi_Init();
+ 
++#if defined(TRUENG_METAMOD_SDK)
++	if (HasReGameDll)
++		MF_Log("[Trueng] cstrike uses ReGameDLL API %d.%d for game hooks and functions", ReGameApi->GetMajorVersion(), ReGameApi->GetMinorVersion());
++	else
++		MF_Log("[Trueng] cstrike: required ReGameDLL API is unavailable; dependent CS forwards and natives report unavailable");
++#endif
++
+ 	CtrlDetours_ClientCommand(true);
+ 	CtrlDetours_BuyCommands(true);
+ 	CtrlDetours_Natives(true);
+@@ -104,7 +111,7 @@ const char *CMD_ARGV(int i)
+ 	{
+ 		return ReGameFuncs->Cmd_Argv(i);
+ 	}
+-	else if (*UseBotArgs)
++	else if (UseBotArgs && BotArgs && *UseBotArgs)
+ 	{
+ 		if (i < 4)
+ 		{
+@@ -769,6 +776,7 @@ void InitGlobalVars()
+ {
+ 	void *address = nullptr;
+ 
++#if !defined(TRUENG_METAMOD_SDK)
+ 	if (!HasReHlds)
+ 	{
+ #if defined(KE_WINDOWS)
+@@ -796,9 +804,11 @@ void InitGlobalVars()
+ 		}
+ #endif
+ 	}
++#endif
+ 
+ 	if (HasReGameDll)
+ 	{
++		GameRulesRH = ReGameApi->GetGameRules();
+ 		ReGameHookchains->InstallGameRules()->registerHook(InstallGameRules);
+ 	}
+ 	else
+@@ -816,6 +826,7 @@ void InitGlobalVars()
+ #endif
+ 	}
+ 
++#if !defined(TRUENG_METAMOD_SDK)
+ 	if (!HasReHlds)
+ 	{
+ 		if (!ServerStatic)
+@@ -828,6 +839,7 @@ void InitGlobalVars()
+ 			MF_Log("sv global variable is not available");
+ 		}
+ 	}
++#endif
+ 	
+ 	if (!HasReGameDll)
+ 	{
+diff --git a/modules/cstrike/cstrike/CstrikeNatives.cpp b/modules/cstrike/cstrike/CstrikeNatives.cpp
+index 4931993..4f8f72c 100644
+--- a/modules/cstrike/cstrike/CstrikeNatives.cpp
++++ b/modules/cstrike/cstrike/CstrikeNatives.cpp
+@@ -24,6 +24,14 @@
+ bool NoKnivesMode = false;
+ StringHashMap<int> ModelsList;
+ 
++#if defined(TRUENG_METAMOD_SDK)
++// The typed metadata describes HostageStateMachine itself, including its
++// actual primary vptr. Desktop gamedata describes only its nonvirtual base.
++constexpr int HostageStateBaseOffset = 0;
++#else
++constexpr int HostageStateBaseOffset = 4;
++#endif
++
+ // native cs_set_user_money(index, money, flash = 1);
+ static cell AMX_NATIVE_CALL cs_set_user_money(AMX *amx, cell *params)
+ {
+@@ -278,7 +286,12 @@ static cell AMX_NATIVE_CALL cs_set_weapon_silenced(AMX *amx, cell *params)
+ 					}
+ 				}
+ 
++#if defined(TRUENG_METAMOD_SDK)
++				// The real GameDLL member is char[32], not a pointer slot.
++				ke::SafeStrcpy(get_pdata_direct<char *>(pPlayer, m_szAnimExtention), 32, animExt);
++#else
+ 				set_pdata<const char*>(pPlayer, m_szAnimExtention, STRING(MAKE_STRING(animExt)));
++#endif
+ 
+ 				set_pdata<float>(pWeapon, m_flTimeWeaponIdle, time);
+ 				set_pdata<float>(pWeapon, m_flNextSecondaryAttack, time);
+@@ -856,6 +869,7 @@ static cell AMX_NATIVE_CALL cs_set_user_model(AMX *amx, cell *params)
+ 
+ 	if (*params / sizeof(cell) >= 3 && params[3] != 0)
+ 	{
++#if !defined(TRUENG_METAMOD_SDK)
+ 		if (!HasReHlds && !Server)
+ 		{
+ 			MF_Log("cs_set_user_model is disabled with update_index parameter set");
+@@ -879,6 +893,7 @@ static cell AMX_NATIVE_CALL cs_set_user_model(AMX *amx, cell *params)
+ 				}
+ 			}
+ 		}
++#endif
+ 
+ 		GET_OFFSET("CBasePlayer", m_modelIndexPlayer);
+ 
+@@ -887,7 +902,12 @@ static cell AMX_NATIVE_CALL cs_set_user_model(AMX *amx, cell *params)
+ 
+ 		auto modelIndex = 0;
+ 
++#if defined(TRUENG_METAMOD_SDK)
++		modelIndex = g_engfuncs.pfnModelIndex(modelpath);
++		if (modelIndex > 0)
++#else
+ 		if (ModelsList.retrieve(modelpath, &modelIndex))
++#endif
+ 		{
+ 			if (pPlayer->v.modelindex != modelIndex)
+ 			{
+@@ -941,7 +961,7 @@ static cell AMX_NATIVE_CALL cs_get_hostage_follow(AMX *amx, cell *params)
+ 		GET_OFFSET("SimpleStateMachine", m_state); // +4 for virtual table pointer of IImprovEvent.
+ 		GET_OFFSET("HostageFollowState", m_leader);
+ 
+-		if (get_pdata<void*>(pImprov, m_behavior + 4 + m_state) == reinterpret_cast<int8*>(pImprov) + m_followState)
++		if (get_pdata<void*>(pImprov, m_behavior + HostageStateBaseOffset + m_state) == reinterpret_cast<int8*>(pImprov) + m_followState)
+ 		{
+ 			pEntity = get_pdata<EHANDLE>(pImprov, m_followState + m_leader).Get();
+ 		}
+@@ -986,15 +1006,15 @@ static cell AMX_NATIVE_CALL cs_set_hostage_follow(AMX *amx, cell *params)
+ 
+ 		if (target)
+ 		{
+-			set_pdata<void*>(pImprov, m_behavior + 4 + m_state, reinterpret_cast<int8*>(pImprov) + m_followState);
+-			set_pdata<float>(pImprov, m_behavior + 4 + m_stateTimer, gpGlobals->time);
++			set_pdata<void*>(pImprov, m_behavior + HostageStateBaseOffset + m_state, reinterpret_cast<int8*>(pImprov) + m_followState);
++			set_pdata<float>(pImprov, m_behavior + HostageStateBaseOffset + m_stateTimer, gpGlobals->time);
+ 
+ 			get_pdata<EHANDLE>(pImprov, m_followState + m_leader).Set(TypeConversion.id_to_edict(target));
+ 		}
+ 		else
+ 		{
+-			set_pdata<void*>(pImprov, m_behavior + 4 + m_state, reinterpret_cast<int8*>(pImprov) + m_idleState);
+-			set_pdata<float>(pImprov, m_behavior + 4 + m_stateTimer, gpGlobals->time);
++			set_pdata<void*>(pImprov, m_behavior + HostageStateBaseOffset + m_state, reinterpret_cast<int8*>(pImprov) + m_idleState);
++			set_pdata<float>(pImprov, m_behavior + HostageStateBaseOffset + m_stateTimer, gpGlobals->time);
+ 
+ 			get_pdata<EHANDLE>(pImprov, m_followState + m_leader).Set(nullptr);
+ 		}
+@@ -1532,7 +1552,7 @@ static cell AMX_NATIVE_CALL cs_get_hostage_lastuse(AMX *amx, cell *params)
+ 		GET_OFFSET("CHostageImprov", m_behavior);
+ 		GET_OFFSET("SimpleStateMachine", m_stateTimer); // +4 for virtual table pointer of IImprovEvent.
+ 
+-		return amx_ftoc(get_pdata<float>(pImprov, m_behavior + 4 + m_stateTimer + 0)); // m_timestamp
++		return amx_ftoc(get_pdata<float>(pImprov, m_behavior + HostageStateBaseOffset + m_stateTimer + 0)); // m_timestamp
+ 	}
+ 
+ 	return amx_ftoc(get_pdata<float>(pHostage, m_flPathAcquired));
+@@ -1558,7 +1578,8 @@ static cell AMX_NATIVE_CALL cs_set_hostage_lastuse(AMX *amx, cell *params)
+ 		GET_OFFSET("CHostageImprov", m_behavior);
+ 		GET_OFFSET("SimpleStateMachine", m_stateTimer); // +4 for virtual table pointer of IImprovEvent.
+ 
+-		return amx_ftoc(get_pdata<float>(pImprov, m_behavior + 4 + m_stateTimer + 0)); // m_timestamp
++		set_pdata<float>(pImprov, m_behavior + HostageStateBaseOffset + m_stateTimer, amx_ctof(params[2]));
++		return 1;
+ 
+ 	}
+ 	set_pdata<float>(pHostage, m_flPathAcquired, amx_ctof(params[2]));
+diff --git a/modules/cstrike/cstrike/CstrikePlayer.cpp b/modules/cstrike/cstrike/CstrikePlayer.cpp
+index 2cd0ba5..08da539 100644
+--- a/modules/cstrike/cstrike/CstrikePlayer.cpp
++++ b/modules/cstrike/cstrike/CstrikePlayer.cpp
+@@ -66,7 +66,9 @@ void StartFrame()
+ 		RETURN_META(MRES_IGNORED);
+ 	}
+ 
++#if !defined(TRUENG_METAMOD_SDK)
+ 	ServerStatic->clients[ModelsUpdateQueue.popCopy()].sendinfo = true;
++#endif
+ 
+ 	RETURN_META(MRES_IGNORED);
+ }
+diff --git a/modules/cstrike/cstrike/CstrikePlayer.h b/modules/cstrike/cstrike/CstrikePlayer.h
+index b4ef198..d8d2398 100644
+--- a/modules/cstrike/cstrike/CstrikePlayer.h
++++ b/modules/cstrike/cstrike/CstrikePlayer.h
+@@ -120,6 +120,11 @@ class CPlayer
+ 				g_pengfuncsTable->pfnSetClientKeyValue = SetClientKeyValue;
+ 			}
+ 
++#if defined(TRUENG_METAMOD_SDK)
++			// Xash sends the public userinfo update itself. It does not have
++			// HLDS's private server_static_t/client_t layout used below.
++			return;
++#else
+ 			if (HasReHlds)
+ 			{
+ 				return;
+@@ -134,6 +139,7 @@ class CPlayer
+ 			ServerStatic->clients[index].sendinfo = false;
+ 
+ 			ModelsUpdateQueue.append(index);
++#endif
+ 		}
+ 
+ 	private:
+diff --git a/modules/engine/amxxapi.cpp b/modules/engine/amxxapi.cpp
+index b92e710..d30989e 100644
+--- a/modules/engine/amxxapi.cpp
++++ b/modules/engine/amxxapi.cpp
+@@ -17,7 +17,10 @@ BOOL CheckForPublic(const char *publicname);
+ void CreateDetours();
+ void DestroyDetours();
+ 
++#if !defined(__ANDROID__)
+ CDetour *LightStyleDetour = NULL;
++#endif
++static bool applyingLightStyle = false;
+ HLTypeConversion TypeConversion;
+ 
+ int AmxStringToEngine(AMX *amx, cell param, int &len)
+@@ -62,12 +65,16 @@ void OnAmxxAttach()
+ 	memset(glinfo.szRealLights, 0x0, 128);
+ 	glinfo.bCheckLights = false;
+ 
++#if !defined(__ANDROID__)
+ 	CreateDetours();
++#endif
+ }
+ 
+ void OnAmxxDetach()
+ {
++#if !defined(__ANDROID__)
+ 	DestroyDetours();
++#endif
+ }
+ 
+ void OnPluginsLoaded()
+@@ -227,10 +234,8 @@ void ServerDeactivate()
+ 	RETURN_META(MRES_IGNORED);
+ }
+ 
+-DETOUR_DECL_STATIC2(LightStyle, void, int, style, const char *, val) // void (*pfnLightStyle) (int style, const char* val);
++static void ObserveLightStyle(int style, const char *val)
+ {
+-	DETOUR_STATIC_CALL(LightStyle)(style, val);
+-
+ 	if (!style && strcmp(val, glinfo.szRealLights)) {
+ 		ke::SafeStrcpy(glinfo.szRealLights, sizeof(glinfo.szRealLights), val);
+ 	}
+@@ -239,13 +244,42 @@ DETOUR_DECL_STATIC2(LightStyle, void, int, style, const char *, val) // void (*p
+ 		g_pFunctionTable_Post->pfnStartFrame = StartFrame_Post;
+ }
+ 
+-void StartFrame_Post()
++#if defined(__ANDROID__)
++// Observe the public engine call after it runs. No HLDS instruction patching
++// is needed to preserve a custom light style when the game updates its lights.
++void TruengLightStyle_Post(int style, const char *val)
+ {
+-	g_pFunctionTable_Post->pfnStartFrame = NULL;
++	if (!applyingLightStyle)
++		ObserveLightStyle(style, val);
++	RETURN_META(MRES_IGNORED);
++}
++#else
++DETOUR_DECL_STATIC2(LightStyle, void, int, style, const char *, val)
++{
++	DETOUR_STATIC_CALL(LightStyle)(style, val);
++	ObserveLightStyle(style, val);
++}
++#endif
+ 
++void ApplyLightStyle(const char *value)
++{
++#if defined(__ANDROID__)
++	const bool wasApplying = applyingLightStyle;
++	applyingLightStyle = true;
++	LIGHT_STYLE(0, value);
++	applyingLightStyle = wasApplying;
++#else
+ 	LightStyleDetour->DisableDetour();
+-	LIGHT_STYLE(0, glinfo.szLastLights);
++	LIGHT_STYLE(0, value);
+ 	LightStyleDetour->EnableDetour();
++#endif
++}
++
++void StartFrame_Post()
++{
++	g_pFunctionTable_Post->pfnStartFrame = NULL;
++
++	ApplyLightStyle(glinfo.szLastLights);
+ 
+ 	RETURN_META(MRES_IGNORED);
+ }
+@@ -271,6 +305,7 @@ BOOL CheckForPublic(const char *publicname)
+ 	return FALSE; // no public found in any loaded script
+ }
+ 
++#if !defined(__ANDROID__)
+ void CreateDetours()
+ {
+ 	LightStyleDetour = DETOUR_CREATE_STATIC_FIXED(LightStyle, (void*)(g_engfuncs.pfnLightStyle));
+@@ -280,3 +315,4 @@ void DestroyDetours()
+ {
+ 	LightStyleDetour->Destroy();
+ }
++#endif
+diff --git a/modules/engine/engine.cpp b/modules/engine/engine.cpp
+index f574bfc..f664853 100644
+--- a/modules/engine/engine.cpp
++++ b/modules/engine/engine.cpp
+@@ -25,7 +25,7 @@ char g_buffer[1024];
+ 
+ void UTIL_SetSize(edict_t *pev, const Vector &vecMin, const Vector &vecMax)
+ {
+-	SET_SIZE(ENT(pev), vecMin, vecMax);
++	SET_SIZE(pev, vecMin, vecMax);
+ }
+ 
+ edict_t *UTIL_FindEntityInSphere(edict_t *pStart, const Vector &vecCenter, float flRadius) {
+@@ -580,9 +580,7 @@ static cell AMX_NATIVE_CALL set_lights(AMX *amx, cell *params) {
+ 	//Reset LastLights and store custom lighting
+ 	ke::SafeStrcpy(glinfo.szLastLights, sizeof(glinfo.szLastLights), szLights);
+ 
+-	LightStyleDetour->DisableDetour();
+-	LIGHT_STYLE(0, glinfo.szLastLights);
+-	LightStyleDetour->EnableDetour();
++	ApplyLightStyle(glinfo.szLastLights);
+ 
+ 	// These make it so that players/weaponmodels look like whatever the lighting is
+ 	// at. otherwise it would color players under the skybox to these values.
+diff --git a/modules/engine/engine.h b/modules/engine/engine.h
+index 92bc911..cd10dbe 100644
+--- a/modules/engine/engine.h
++++ b/modules/engine/engine.h
+@@ -26,7 +26,9 @@
+ #include <amtl/am-vector.h>
+ #include <amtl/am-string.h>
+ #include <amtl/am-algorithm.h>
++#if !defined(__ANDROID__)
+ #include <CDetour/detours.h>
++#endif
+ #include <HLTypeConversion.h>
+ 
+ extern DLL_FUNCTIONS *g_pFunctionTable;
+@@ -50,7 +52,10 @@ extern int DispatchUseForward;
+ extern int VexdTouchForward;
+ extern int VexdServerForward;
+ 
++#if !defined(__ANDROID__)
+ extern CDetour *LightStyleDetour;
++#endif
++void ApplyLightStyle(const char *value);
+ extern HLTypeConversion TypeConversion;
+ 
+ #define AMS_OFFSET 0.01
+diff --git a/modules/engine/entity.cpp b/modules/engine/entity.cpp
+index fc31ec8..34af51a 100644
+--- a/modules/engine/entity.cpp
++++ b/modules/engine/entity.cpp
+@@ -1425,7 +1425,7 @@ static cell AMX_NATIVE_CALL find_ent_by_target(AMX *amx, cell *params)
+ 
+ 	auto pStart = TypeConversion.id_to_edict(iStart);
+ 
+-	if (!FNullEnt(pStart = FIND_ENTITY_BY_TARGET(pStart, szValue)))
++	if (!FNullEnt(pStart = FIND_ENTITY_BY_STRING(pStart, "target", szValue)))
+ 	{
+ 		return TypeConversion.edict_to_id(pStart);
+ 	}
+diff --git a/modules/engine/forwards.cpp b/modules/engine/forwards.cpp
+index 56ef5ab..b4158c6 100644
+--- a/modules/engine/forwards.cpp
++++ b/modules/engine/forwards.cpp
+@@ -205,19 +205,19 @@ void PlayerPostThink_Post(edict_t *pEntity)
+ 
+ 		switch(plinfo[index].iViewType) {
+ 			case CAMERA_3RDPERSON:
+-				TRACE_LINE(vecSrc, vecSrc - (vecAiming * 128), ignore_monsters, ENT(pEntity), &tr);
++				TRACE_LINE(vecSrc, vecSrc - (vecAiming * 128), ignore_monsters, pEntity, &tr);
+ 				SET_VIEW(pEntity, pCamEnt);
+ 				pCamEnt->v.origin = tr.vecEndPos;
+ 				pCamEnt->v.angles = pEntity->v.v_angle;
+ 				break;
+ 			case CAMERA_UPLEFT:
+-				TRACE_LINE(vecSrc, vecSrc - ((vecAiming * 32) - ((gpGlobals->v_right * 15) + (gpGlobals->v_up * 15))), ignore_monsters, ENT(pEntity), &tr);
++				TRACE_LINE(vecSrc, vecSrc - ((vecAiming * 32) - ((gpGlobals->v_right * 15) + (gpGlobals->v_up * 15))), ignore_monsters, pEntity, &tr);
+ 				SET_VIEW(pEntity, pCamEnt);
+ 				pCamEnt->v.origin = tr.vecEndPos;
+ 				pCamEnt->v.angles = pEntity->v.v_angle;
+ 				break;
+ 			case CAMERA_TOPDOWN:
+-				TRACE_LINE(vecSrc, vecSrc + Vector(0,0,2048), dont_ignore_monsters, ENT(pEntity), &tr);
++				TRACE_LINE(vecSrc, vecSrc + Vector(0,0,2048), dont_ignore_monsters, pEntity, &tr);
+ 				SET_VIEW(pEntity, pCamEnt);
+ 				pCamEnt->v.origin = tr.vecEndPos;
+ 				pCamEnt->v.origin.z -= 40;
+diff --git a/modules/engine/globals.cpp b/modules/engine/globals.cpp
+index 5b41e28..f7bd303 100644
+--- a/modules/engine/globals.cpp
++++ b/modules/engine/globals.cpp
+@@ -19,10 +19,18 @@ static cell AMX_NATIVE_CALL get_global_float(AMX *amx, cell *params)
+ 
+ 	switch (params[1]) {
+ 		case GL_coop:
++#if defined(TRUENG_METAMOD_SDK)
++			returnValue = gpGlobals->coop_;
++#else
+ 			returnValue = gpGlobals->coop;
++#endif
+ 			break;
+ 		case GL_deathmatch:
++#if defined(TRUENG_METAMOD_SDK)
++			returnValue = gpGlobals->deathmatch_;
++#else
+ 			returnValue = gpGlobals->deathmatch;
++#endif
+ 			break;
+ 		case GL_force_retouch:
+ 			returnValue = gpGlobals->force_retouch;
+diff --git a/modules/engine/moduleconfig.h b/modules/engine/moduleconfig.h
+index 12e356c..05a4e1a 100644
+--- a/modules/engine/moduleconfig.h
++++ b/modules/engine/moduleconfig.h
+@@ -389,7 +389,9 @@
+ // #define FN_ServerExecute_Post				ServerExecute_Post
+ // #define FN_engClientCommand_Post				engClientCommand_Post
+ // #define FN_ParticleEffect_Post				ParticleEffect_Post
+-// #define FN_LightStyle_Post					LightStyle_Post
++#if defined(__ANDROID__)
++#define FN_LightStyle_Post TruengLightStyle_Post
++#endif
+ // #define FN_DecalIndex_Post					DecalIndex_Post
+ // #define FN_PointContents_Post				PointContents_Post
+ // #define FN_MessageBegin_Post					MessageBegin_Post
+diff --git a/modules/fakemeta/NativeHandles.h b/modules/fakemeta/NativeHandles.h
+new file mode 100644
+index 0000000..0822dff
+--- /dev/null
++++ b/modules/fakemeta/NativeHandles.h
+@@ -0,0 +1,95 @@
++// Host pointers never fit in an ordinary Pawn cell on Android/arm64.
++// Use the core registry so a TraceResult borrowed by Ham can also be used by
++// Fakemeta. Borrowed handles expire when the engine callback returns.
++#ifndef FAKEMETA_NATIVE_HANDLES_H
++#define FAKEMETA_NATIVE_HANDLES_H
++
++#include "amxxmodule.h"
++
++enum class FmHandleKind
++{
++	Trace = 6,
++	KeyValue = 7,
++	ClientData = 8,
++	EntityState = 9,
++	UserCmd = 10,
++	InfoBuffer = 11,
++	Visibility = 12,
++	NativePointer = 14,
++	MemberFunction = 16,
++};
++
++template <typename T>
++T *FmResolveHandle(AMX *amx, cell handle, FmHandleKind kind)
++{
++#if defined(TRUENG_METAMOD_SDK)
++	auto pointer = static_cast<T *>(MF_GetNativeHandle(handle, static_cast<int>(kind), nullptr));
++	if (!pointer && handle)
++	{
++		if (amx)
++			MF_LogError(amx, AMX_ERR_NATIVE, "Invalid or expired native handle %d (type %d)", handle, static_cast<int>(kind));
++		else
++			MF_Log("Invalid or expired forward return handle %d (type %d)", handle, static_cast<int>(kind));
++	}
++	return pointer;
++#else
++	return reinterpret_cast<T *>(handle);
++#endif
++}
++
++inline cell FmCreateHandle(void *pointer, FmHandleKind kind, AMX *owner = nullptr,
++	void (*destroy)(void *) = nullptr, const void *lifetime = nullptr)
++{
++#if defined(TRUENG_METAMOD_SDK)
++	return MF_CreateNativeHandle(pointer, static_cast<int>(kind), owner, destroy, lifetime);
++#else
++	return reinterpret_cast<cell>(pointer);
++#endif
++}
++
++class FmBorrowScope
++{
++public:
++	FmBorrowScope() = default;
++	FmBorrowScope(const FmBorrowScope &) = delete;
++	FmBorrowScope &operator=(const FmBorrowScope &) = delete;
++	~FmBorrowScope()
++	{
++#if defined(TRUENG_METAMOD_SDK)
++		MF_ReleaseNativeHandleLifetime(this);
++#endif
++	}
++
++	template <typename T>
++	cell Borrow(T *pointer, FmHandleKind kind)
++	{
++#if defined(TRUENG_METAMOD_SDK)
++		if (!pointer)
++			return 0;
++		for (unsigned int i = 0; i < count_; ++i)
++			if (items_[i].pointer == pointer && items_[i].kind == kind)
++				return items_[i].handle;
++		cell handle = FmCreateHandle(const_cast<void *>(static_cast<const void *>(pointer)), kind,
++			nullptr, nullptr, this);
++		if (count_ < sizeof(items_) / sizeof(items_[0]))
++			items_[count_++] = {pointer, kind, handle};
++		return handle;
++#else
++		return reinterpret_cast<cell>(pointer);
++#endif
++	}
++
++private:
++#if defined(TRUENG_METAMOD_SDK)
++	struct Item
++	{
++		const void *pointer;
++		FmHandleKind kind;
++		cell handle;
++	};
++	Item items_[8];
++	unsigned int count_ = 0;
++#endif
++};
++
++#endif
+diff --git a/modules/fakemeta/dllfunc.cpp b/modules/fakemeta/dllfunc.cpp
+index a932acc..b7eca88 100644
+--- a/modules/fakemeta/dllfunc.cpp
++++ b/modules/fakemeta/dllfunc.cpp
+@@ -77,7 +77,10 @@ static cell AMX_NATIVE_CALL dllfunc(AMX *amx,cell *params)
+ 			if (*cRet == 0)
+ 				kvd = &(g_kvd_glb.kvd);
+ 			else
+-				kvd = reinterpret_cast<KeyValueData *>(*cRet);
++				{
++					kvd = FmResolveHandle<KeyValueData>(amx, *cRet, FmHandleKind::KeyValue);
++					if (!kvd) return 0;
++				}
+ 
+ 			gpGamedllFuncs->dllapi_table->pfnKeyValue(TypeConversion.id_to_edict(index), kvd);
+ 			return 1;
+@@ -211,7 +214,7 @@ static cell AMX_NATIVE_CALL dllfunc(AMX *amx,cell *params)
+ 
+ 	case	DLLFunc_PM_FindTextureType:	// char )( char *name );
+ 		temp = MF_GetAmxString(amx,params[2],0,&len);
+-		return gpGamedllFuncs->dllapi_table->pfnPM_FindTextureType(temp);
++		return gpGamedllFuncs->dllapi_table->pfnPM_FindTextureType(const_cast<char *>(temp));
+ 
+ 	case	DLLFunc_RegisterEncoders:	// void )	( void );
+ 		gpGamedllFuncs->dllapi_table->pfnRegisterEncoders();
+@@ -267,7 +270,10 @@ static cell AMX_NATIVE_CALL dllfunc(AMX *amx,cell *params)
+ 			if (*ptr == 0)
+ 				cd = &g_cd_glb;
+ 			else
+-				cd = reinterpret_cast<clientdata_s *>(*ptr);
++				{
++					cd = FmResolveHandle<clientdata_s>(amx, *ptr, FmHandleKind::ClientData);
++					if (!cd) return 0;
++				}
+ 		}
+ 		else
+ 			cd = &g_cd_glb;
+@@ -282,7 +288,10 @@ static cell AMX_NATIVE_CALL dllfunc(AMX *amx,cell *params)
+ 		if (*cRet == 0)
+ 			es = &g_es_glb;
+ 		else
+-			es = reinterpret_cast<entity_state_t *>(*cRet);
++			{
++				es = FmResolveHandle<entity_state_t>(amx, *cRet, FmHandleKind::EntityState);
++				if (!es) return 0;
++			}
+ 
+ 		// int e
+ 		cRet = MF_GetAmxAddr(amx, params[3]);
+@@ -308,7 +317,8 @@ static cell AMX_NATIVE_CALL dllfunc(AMX *amx,cell *params)
+ 
+ 		// unsigned char *pSet
+ 		cRet = MF_GetAmxAddr(amx, params[8]);
+-		pset = reinterpret_cast<unsigned char *>(*cRet);
++		pset = FmResolveHandle<unsigned char>(amx, *cRet, FmHandleKind::Visibility);
++		if (!pset && *cRet) return 0;
+ 
+ 		return gpGamedllFuncs->dllapi_table->pfnAddToFullPack(es, iparam1, TypeConversion.id_to_edict(index), TypeConversion.id_to_edict(indexb), iparam2, iparam3, pset);
+ 	case DLLFunc_CmdStart:			// void ) (const edict_t *player, const struct usercmd_s *cmd, unsigned int random_seed)
+@@ -322,7 +332,10 @@ static cell AMX_NATIVE_CALL dllfunc(AMX *amx,cell *params)
+ 		if (*cRet == 0)
+ 			uc = &g_uc_glb;
+ 		else
+-			uc = reinterpret_cast<usercmd_t *>(*cRet);
++			{
++				uc = FmResolveHandle<usercmd_t>(amx, *cRet, FmHandleKind::UserCmd);
++				if (!uc) return 0;
++			}
+ 
+ 
+ 		cRet = MF_GetAmxAddr(amx, params[4]);
+@@ -351,7 +364,10 @@ static cell AMX_NATIVE_CALL dllfunc(AMX *amx,cell *params)
+ 		if (*cRet == 0)
+ 			es = &g_es_glb;
+ 		else
+-			es = reinterpret_cast<entity_state_t *>(*cRet);
++			{
++				es = FmResolveHandle<entity_state_t>(amx, *cRet, FmHandleKind::EntityState);
++				if (!es) return 0;
++			}
+ 
+ 		cRet = MF_GetAmxAddr(amx, params[5]);
+ 		index = cRet[0];
+diff --git a/modules/fakemeta/engfunc.cpp b/modules/fakemeta/engfunc.cpp
+index 4bec622..04ef95b 100644
+--- a/modules/fakemeta/engfunc.cpp
++++ b/modules/fakemeta/engfunc.cpp
+@@ -404,7 +404,10 @@ static cell AMX_NATIVE_CALL engfunc(AMX *amx, cell *params)
+ 			if (*ptr == 0)
+ 				tr = &g_tr_2;
+ 			else
+-				tr = reinterpret_cast<TraceResult *>(*ptr);
++				{
++					tr = FmResolveHandle<TraceResult>(amx, *ptr, FmHandleKind::Trace);
++					if (!tr) return 0;
++				}
+ 		} else {
+ 			tr = &g_tr;
+ 		}
+@@ -425,7 +428,10 @@ static cell AMX_NATIVE_CALL engfunc(AMX *amx, cell *params)
+ 			if (*ptr == 0)
+ 				tr = &g_tr_2;
+ 			else
+-				tr = reinterpret_cast<TraceResult *>(*ptr);
++				{
++					tr = FmResolveHandle<TraceResult>(amx, *ptr, FmHandleKind::Trace);
++					if (!tr) return 0;
++				}
+ 		} else {
+ 			tr = &g_tr;
+ 		}
+@@ -456,7 +462,10 @@ static cell AMX_NATIVE_CALL engfunc(AMX *amx, cell *params)
+ 			if (*ptr == 0)
+ 				tr = &g_tr_2;
+ 			else
+-				tr = reinterpret_cast<TraceResult *>(*ptr);
++				{
++					tr = FmResolveHandle<TraceResult>(amx, *ptr, FmHandleKind::Trace);
++					if (!tr) return 0;
++				}
+ 		} else {
+ 			tr = &g_tr;
+ 		}
+@@ -486,7 +495,10 @@ static cell AMX_NATIVE_CALL engfunc(AMX *amx, cell *params)
+ 			if (*ptr == 0)
+ 				tr = &g_tr_2;
+ 			else
+-				tr = reinterpret_cast<TraceResult *>(*ptr);
++				{
++					tr = FmResolveHandle<TraceResult>(amx, *ptr, FmHandleKind::Trace);
++					if (!tr) return 0;
++				}
+ 		} else {
+ 			tr = &g_tr;
+ 		}
+@@ -514,7 +526,10 @@ static cell AMX_NATIVE_CALL engfunc(AMX *amx, cell *params)
+ 			if (*ptr == 0)
+ 				tr = &g_tr_2;
+ 			else
+-				tr = reinterpret_cast<TraceResult *>(*ptr);
++				{
++					tr = FmResolveHandle<TraceResult>(amx, *ptr, FmHandleKind::Trace);
++					if (!tr) return 0;
++				}
+ 		} else {
+ 			tr = &g_tr;
+ 		}
+@@ -945,7 +960,8 @@ static cell AMX_NATIVE_CALL engfunc(AMX *amx, cell *params)
+ 		index = cRet[0];
+ 		CHECK_ENTITY(index);
+ 		cRet = MF_GetAmxAddr(amx, params[3]);
+-		pset = (unsigned char *)cRet[0];
++		pset = FmResolveHandle<unsigned char>(amx, cRet[0], FmHandleKind::Visibility);
++		if (!pset && cRet[0]) return 0;
+ 		return (*g_engfuncs.pfnCheckVisibility)(TypeConversion.id_to_edict(index), pset);
+ 
+ 		// pfnGetCurrentPlayer
+@@ -1023,7 +1039,8 @@ static cell AMX_NATIVE_CALL engfunc(AMX *amx, cell *params)
+ 		return 1;
+ 	case	EngFunc_InfoKeyValue:	// char*	)			(char *infobuffer, char *key);
+ 		cRet = MF_GetAmxAddr(amx,params[2]);
+-		temp = reinterpret_cast<char *>(cRet[0]);
++		temp = FmResolveHandle<char>(amx, cRet[0], FmHandleKind::InfoBuffer);
++		if (!temp) return 0;
+ 		temp2 = MF_GetAmxString(amx,params[3],0,&len);
+ 
+ 		temp = (*g_engfuncs.pfnInfoKeyValue)(temp, temp2);
+@@ -1036,7 +1053,8 @@ static cell AMX_NATIVE_CALL engfunc(AMX *amx, cell *params)
+ 
+ 	case	EngFunc_SetKeyValue:	// void )			(char *infobuffer, char *key, char *value);
+ 		cRet = MF_GetAmxAddr(amx, params[2]);
+-		temp3 = reinterpret_cast<char *>(cRet[0]);
++		temp3 = FmResolveHandle<char>(amx, cRet[0], FmHandleKind::InfoBuffer);
++		if (!temp3) return 0;
+ 		temp = MF_GetAmxString(amx, params[3], 1, &len);
+ 		temp2 = MF_GetAmxString(amx, params[4], 2, &len);
+ 		(*g_engfuncs.pfnSetKeyValue)(temp3, temp, temp2);
+@@ -1048,7 +1066,8 @@ static cell AMX_NATIVE_CALL engfunc(AMX *amx, cell *params)
+ 		CHECK_ENTITY(index);
+ 
+ 		cRet = MF_GetAmxAddr(amx, params[3]);
+-		temp = reinterpret_cast<char *>(cRet[0]);
++		temp = FmResolveHandle<char>(amx, cRet[0], FmHandleKind::InfoBuffer);
++		if (!temp) return 0;
+ 
+ 		temp2 = MF_GetAmxString(amx, params[4], 0, &len);
+ 		temp3 = MF_GetAmxString(amx, params[5], 1, &len);
+@@ -1065,7 +1084,10 @@ static cell AMX_NATIVE_CALL engfunc(AMX *amx, cell *params)
+ 		if (*cRet == 0)
+ 			es = &g_es_glb;
+ 		else
+-			es = reinterpret_cast<entity_state_t *>(*cRet);
++			{
++				es = FmResolveHandle<entity_state_t>(amx, *cRet, FmHandleKind::EntityState);
++				if (!es) return 0;
++			}
+ 
+ 		return (*g_engfuncs.pfnCreateInstancedBaseline)(iparam1, es);
+ 	case EngFunc_GetInfoKeyBuffer:		// char *)			(edict_t *e);
+@@ -1078,7 +1100,7 @@ static cell AMX_NATIVE_CALL engfunc(AMX *amx, cell *params)
+ 		}
+ 
+ 		temp = (*g_engfuncs.pfnGetInfoKeyBuffer)((index == -1) ? NULL : TypeConversion.id_to_edict(index));
+-		return reinterpret_cast<cell>(temp);
++		return FmCreateHandle(temp, FmHandleKind::InfoBuffer, amx);
+ 	case EngFunc_AlertMessage:			// void )			(ALERT_TYPE atype, char *szFmt, ...);
+ 		cRet = MF_GetAmxAddr(amx, params[2]);
+ 		iparam1 = cRet[0];
+diff --git a/modules/fakemeta/fakemeta_amxx.cpp b/modules/fakemeta/fakemeta_amxx.cpp
+index ab8130f..abce742 100644
+--- a/modules/fakemeta/fakemeta_amxx.cpp
++++ b/modules/fakemeta/fakemeta_amxx.cpp
+@@ -73,6 +73,7 @@ void OnAmxxAttach()
+ 
+ 	if ((HasRegameDll = RegamedllApi_Init()))
+ 	{
++		GameRulesRH = ReGameApi->GetGameRules();
+ 		ReGameHookchains->InstallGameRules()->registerHook(InstallGameRules);
+ 	}
+ 	else
+diff --git a/modules/fakemeta/fakemeta_amxx.h b/modules/fakemeta/fakemeta_amxx.h
+index 6fb0518..24d5b12 100644
+--- a/modules/fakemeta/fakemeta_amxx.h
++++ b/modules/fakemeta/fakemeta_amxx.h
+@@ -15,6 +15,7 @@
+ #define _FAKEMETA_INCLUDE_H
+ 
+ #include "amxxmodule.h"
++#include "NativeHandles.h"
+ #include <entity_state.h>
+ #include <usercmd.h>
+ #include "engfunc.h"
+diff --git a/modules/fakemeta/fm_tr2.cpp b/modules/fakemeta/fm_tr2.cpp
+index 33e6eb7..99ac749 100644
+--- a/modules/fakemeta/fm_tr2.cpp
++++ b/modules/fakemeta/fm_tr2.cpp
+@@ -32,7 +32,10 @@ static cell AMX_NATIVE_CALL set_tr2(AMX *amx, cell *params)
+ 	if (params[1] == 0)
+ 		tr = &g_tr_2;
+ 	else
+-		tr = reinterpret_cast<TraceResult *>(params[1]);
++		{
++			tr = FmResolveHandle<TraceResult>(amx, params[1], FmHandleKind::Trace);
++			if (!tr) return 0;
++		}
+ 
+ 	if (*params / sizeof(cell) < 3)
+ 	{
+@@ -116,7 +119,10 @@ static cell AMX_NATIVE_CALL get_tr2(AMX *amx, cell *params)
+ 	if (params[1] == 0)
+ 		tr = &g_tr_2;
+ 	else
+-		tr = reinterpret_cast<TraceResult *>(params[1]);
++		{
++			tr = FmResolveHandle<TraceResult>(amx, params[1], FmHandleKind::Trace);
++			if (!tr) return 0;
++		}
+ 
+ 	cell *ptr;
+ 
+@@ -189,7 +195,10 @@ static cell AMX_NATIVE_CALL get_kvd(AMX *amx, cell *params)
+ 	if (params[1] == 0)
+ 		kvd = &(g_kvd_glb.kvd);
+ 	else
+-		kvd = reinterpret_cast<KeyValueData *>(params[1]);
++		{
++			kvd = FmResolveHandle<KeyValueData>(amx, params[1], FmHandleKind::KeyValue);
++			if (!kvd) return 0;
++		}
+ 
+ 	switch (params[2])
+ 	{
+@@ -239,21 +248,22 @@ static cell AMX_NATIVE_CALL set_kvd(AMX *amx, cell *params)
+ 	KVD_Wrapper *kvdw = nullptr;
+ 	KeyValueData *kvd = nullptr;
+ 	
+-	KVD_Wrapper *tmpw = reinterpret_cast<KVD_Wrapper *>(params[1]);
+-	if (params[1] == 0 || tmpw == &g_kvd_glb) {
++	KeyValueData *data = params[1] ? FmResolveHandle<KeyValueData>(amx, params[1], FmHandleKind::KeyValue) : &g_kvd_glb.kvd;
++	if (!data) return 0;
++	if (data == &g_kvd_glb.kvd) {
+ 		kvdw = &g_kvd_glb;
+ 		kvd = &(kvdw->kvd);
+ 	} else {
+ 		for (size_t i = 0; i < g_KVDWs.length(); ++i) {
+-			if (g_KVDWs[i] == tmpw) {
+-				kvdw = tmpw;
++			if (&g_KVDWs[i]->kvd == data) {
++				kvdw = g_KVDWs[i];
+ 				kvd = &(kvdw->kvd);
+ 			}
+ 		}
+ 
+ 		if (kvdw == nullptr) {
+ 			kvdw = &g_kvd_ext;
+-			kvd = reinterpret_cast<KeyValueData *>(tmpw);
++			kvd = data;
+ 		}
+ 	}
+ 
+@@ -304,7 +314,10 @@ static cell AMX_NATIVE_CALL get_cd(AMX *amx, cell *params)
+ 	if (params[1] == 0)
+ 		cd = &g_cd_glb;
+ 	else
+-		cd = reinterpret_cast<clientdata_t *>(params[1]);
++		{
++			cd = FmResolveHandle<clientdata_t>(amx, params[1], FmHandleKind::ClientData);
++			if (!cd) return 0;
++		}
+ 
+ 	cell *ptr;
+ 
+@@ -458,7 +471,10 @@ static cell AMX_NATIVE_CALL set_cd(AMX *amx, cell *params)
+ 	if (params[1] == 0)
+ 		cd = &g_cd_glb;
+ 	else
+-		cd = reinterpret_cast<clientdata_t *>(params[1]);
++		{
++			cd = FmResolveHandle<clientdata_t>(amx, params[1], FmHandleKind::ClientData);
++			if (!cd) return 0;
++		}
+ 
+ 	cell *ptr = MF_GetAmxAddr(amx, params[3]);
+ 	char *phys;
+@@ -616,7 +632,10 @@ static cell AMX_NATIVE_CALL get_es(AMX *amx, cell *params)
+ 	if (params[1] == 0)
+ 		es = &g_es_glb;
+ 	else
+-		es = reinterpret_cast<entity_state_t *>(params[1]);
++		{
++			es = FmResolveHandle<entity_state_t>(amx, params[1], FmHandleKind::EntityState);
++			if (!es) return 0;
++		}
+ 
+ 	cell *ptr;
+ 
+@@ -857,7 +876,10 @@ static cell AMX_NATIVE_CALL set_es(AMX *amx, cell *params)
+ 	if (params[1] == 0)
+ 		es = &g_es_glb;
+ 	else
+-		es = reinterpret_cast<entity_state_t *>(params[1]);
++		{
++			es = FmResolveHandle<entity_state_t>(amx, params[1], FmHandleKind::EntityState);
++			if (!es) return 0;
++		}
+ 
+ 	cell *ptr = MF_GetAmxAddr(amx, params[3]);
+ 
+@@ -1094,7 +1116,10 @@ static cell AMX_NATIVE_CALL get_uc(AMX *amx, cell *params)
+ 	if (params[1] == 0)
+ 		uc = &g_uc_glb;
+ 	else
+-		uc = reinterpret_cast<usercmd_t *>(params[1]);
++		{
++			uc = FmResolveHandle<usercmd_t>(amx, params[1], FmHandleKind::UserCmd);
++			if (!uc) return 0;
++		}
+ 
+ 	cell *ptr;
+ 
+@@ -1157,7 +1182,10 @@ static cell AMX_NATIVE_CALL set_uc(AMX *amx, cell *params)
+ 	if (params[1] == 0)
+ 		uc = &g_uc_glb;
+ 	else
+-		uc = reinterpret_cast<usercmd_t *>(params[1]);
++		{
++			uc = FmResolveHandle<usercmd_t>(amx, params[1], FmHandleKind::UserCmd);
++			if (!uc) return 0;
++		}
+ 
+ 	cell *ptr = MF_GetAmxAddr(amx, params[3]);
+ 
+@@ -1212,8 +1240,35 @@ static cell AMX_NATIVE_CALL set_uc(AMX *amx, cell *params)
+ 
+ CStack<TraceResult *> g_FreeTRs;
+ 
++#if defined(TRUENG_METAMOD_SDK)
++static void DestroyTraceHandle(void *pointer)
++{
++	delete static_cast<TraceResult *>(pointer);
++}
++
++static void DestroyKeyValueHandle(void *pointer)
++{
++	for (size_t i = 0; i < g_KVDWs.length(); ++i)
++	{
++		if (&g_KVDWs[i]->kvd == pointer)
++		{
++			KVD_Wrapper *wrapper = g_KVDWs[i];
++			g_KVDWs.remove(i);
++			delete wrapper;
++			return;
++		}
++	}
++}
++#endif
++
+ static cell AMX_NATIVE_CALL create_tr2(AMX *amx, cell *params)
+ {
++#if defined(TRUENG_METAMOD_SDK)
++	auto tr = new TraceResult{};
++	cell handle = FmCreateHandle(tr, FmHandleKind::Trace, amx, DestroyTraceHandle);
++	if (!handle) delete tr;
++	return handle;
++#else
+ 	TraceResult *tr;
+ 	if (g_FreeTRs.empty())
+ 	{
+@@ -1224,10 +1279,20 @@ static cell AMX_NATIVE_CALL create_tr2(AMX *amx, cell *params)
+ 	}
+ 	memset(static_cast<void *>(tr), 0, sizeof(TraceResult));
+ 	return reinterpret_cast<cell>(tr);
++#endif
+ }
+ 
+ static cell AMX_NATIVE_CALL free_tr2(AMX *amx, cell *params)
+ {
++#if defined(TRUENG_METAMOD_SDK)
++	if (!params[1]) return 0;
++	if (!MF_ReleaseNativeHandle(params[1], AMXX_HANDLE_TRACE_RESULT, amx))
++	{
++		MF_LogError(amx, AMX_ERR_NATIVE, "Trace handle %d is invalid, borrowed, or belongs to another plugin", params[1]);
++		return 0;
++	}
++	return 1;
++#else
+ 	TraceResult *tr = reinterpret_cast<TraceResult *>(params[1]);
+ 	if (!tr)
+ 	{
+@@ -1237,6 +1302,7 @@ static cell AMX_NATIVE_CALL free_tr2(AMX *amx, cell *params)
+ 	g_FreeTRs.push(tr);
+ 
+ 	return 1;
++#endif
+ }
+ 
+ static cell AMX_NATIVE_CALL create_kvd(AMX *amx, cell *params)
+@@ -1258,7 +1324,13 @@ static cell AMX_NATIVE_CALL create_kvd(AMX *amx, cell *params)
+ 
+ 	g_KVDWs.append(kvdw);
+ 
++#if defined(TRUENG_METAMOD_SDK)
++	cell handle = FmCreateHandle(&kvdw->kvd, FmHandleKind::KeyValue, amx, DestroyKeyValueHandle);
++	if (!handle) DestroyKeyValueHandle(&kvdw->kvd);
++	return handle;
++#else
+ 	return reinterpret_cast<cell>(kvdw);
++#endif
+ }
+ 
+ static cell AMX_NATIVE_CALL free_kvd(AMX *amx, cell *params) {
+@@ -1266,6 +1338,14 @@ static cell AMX_NATIVE_CALL free_kvd(AMX *amx, cell *params) {
+ 		return 0;
+ 	}
+ 
++#if defined(TRUENG_METAMOD_SDK)
++	if (!MF_ReleaseNativeHandle(params[1], AMXX_HANDLE_KEY_VALUE, amx))
++	{
++		MF_LogError(amx, AMX_ERR_NATIVE, "KeyValue handle %d is invalid, borrowed, or belongs to another plugin", params[1]);
++		return 0;
++	}
++	return 1;
++#else
+ 	KVD_Wrapper *kvdw = reinterpret_cast<KVD_Wrapper *>(params[1]);
+ 
+ 	for (size_t i = 0; i < g_KVDWs.length(); ++i) {
+@@ -1278,6 +1358,7 @@ static cell AMX_NATIVE_CALL free_kvd(AMX *amx, cell *params) {
+ 	}
+ 
+ 	return 0;
++#endif
+ }
+ 
+ AMX_NATIVE_INFO ext2_natives[] = 
+diff --git a/modules/fakemeta/forward.cpp b/modules/fakemeta/forward.cpp
+index e5dc4b5..26039a3 100644
+--- a/modules/fakemeta/forward.cpp
++++ b/modules/fakemeta/forward.cpp
+@@ -100,13 +100,13 @@ SIMPLE_INT_HOOK_CONSTSTRING(PrecacheSound);
+ 
+ void ClientUserInfoChanged(edict_t *e, char *infobuffer)
+ {
+-	FM_ENG_HANDLE(FM_ClientUserInfoChanged, (Engine[FM_ClientUserInfoChanged].at(i), (cell)ENTINDEX(e), (cell)infobuffer));
++	FM_ENG_HANDLE(FM_ClientUserInfoChanged, (Engine[FM_ClientUserInfoChanged].at(i), (cell)ENTINDEX(e), fmHandles.Borrow(infobuffer, FmHandleKind::InfoBuffer)));
+ 	RETURN_META(mswi(lastFmRes));
+ }
+ 
+ void ClientUserInfoChanged_post(edict_t *e, char *infobuffer)
+ {
+-	FM_ENG_HANDLE_POST(FM_ClientUserInfoChanged, (EnginePost[FM_ClientUserInfoChanged].at(i), (cell)ENTINDEX(e), (cell)infobuffer)); 
++	FM_ENG_HANDLE_POST(FM_ClientUserInfoChanged, (EnginePost[FM_ClientUserInfoChanged].at(i), (cell)ENTINDEX(e), fmHandles.Borrow(infobuffer, FmHandleKind::InfoBuffer)));
+ 	RETURN_META(MRES_IGNORED);
+ }
+ 
+@@ -129,7 +129,7 @@ void TraceLine(const float *v1, const float *v2, int fNoMonsters, edict_t *pentT
+ 	gfm_tr=ptr;
+ 	PREPARE_VECTOR(v1);
+ 	PREPARE_VECTOR(v2);
+-	FM_ENG_HANDLE(FM_TraceLine, (Engine[FM_TraceLine].at(i), p_v1, p_v2, (cell)fNoMonsters, (cell)ENTINDEX(pentToSkip) , (cell)ptr));
++	FM_ENG_HANDLE(FM_TraceLine, (Engine[FM_TraceLine].at(i), p_v1, p_v2, (cell)fNoMonsters, (cell)ENTINDEX(pentToSkip) , fmHandles.Borrow(ptr, FmHandleKind::Trace)));
+ 	RETURN_META(mswi(lastFmRes));
+ }
+ 
+@@ -138,21 +138,21 @@ void TraceLine_post(const float *v1, const float *v2, int fNoMonsters, edict_t *
+ 	gfm_tr=ptr;
+ 	PREPARE_VECTOR(v1);
+ 	PREPARE_VECTOR(v2);
+-	FM_ENG_HANDLE_POST(FM_TraceLine, (EnginePost[FM_TraceLine].at(i), p_v1, p_v2, (cell)fNoMonsters, (cell)ENTINDEX(pentToSkip), (cell)ptr));
++	FM_ENG_HANDLE_POST(FM_TraceLine, (EnginePost[FM_TraceLine].at(i), p_v1, p_v2, (cell)fNoMonsters, (cell)ENTINDEX(pentToSkip), fmHandles.Borrow(ptr, FmHandleKind::Trace)));
+ 	RETURN_META(MRES_IGNORED);
+ }
+ 
+ void TraceToss(edict_t* pent, edict_t* pentToIgnore, TraceResult *ptr)
+ {
+ 	gfm_tr = ptr;
+-	FM_ENG_HANDLE(FM_TraceToss, (Engine[FM_TraceToss].at(i), (cell)ENTINDEX(pent), (cell)ENTINDEX(pentToIgnore), (cell)ptr));
++	FM_ENG_HANDLE(FM_TraceToss, (Engine[FM_TraceToss].at(i), (cell)ENTINDEX(pent), (cell)ENTINDEX(pentToIgnore), fmHandles.Borrow(ptr, FmHandleKind::Trace)));
+ 	RETURN_META(mswi(lastFmRes));
+ }
+ 
+ void TraceToss_post(edict_t* pent, edict_t* pentToIgnore, TraceResult *ptr)
+ {
+ 	gfm_tr = ptr;
+-	FM_ENG_HANDLE_POST(FM_TraceToss, (EnginePost[FM_TraceToss].at(i), (cell)ENTINDEX(pent), (cell)ENTINDEX(pentToIgnore), (cell)ptr));
++	FM_ENG_HANDLE_POST(FM_TraceToss, (EnginePost[FM_TraceToss].at(i), (cell)ENTINDEX(pent), (cell)ENTINDEX(pentToIgnore), fmHandles.Borrow(ptr, FmHandleKind::Trace)));
+ 	RETURN_META(MRES_IGNORED);
+ }
+ 
+@@ -161,7 +161,7 @@ int TraceMonsterHull(edict_t *pEdict, const float *v1, const float *v2, int fNoM
+ 	gfm_tr = ptr;
+ 	PREPARE_VECTOR(v1);
+ 	PREPARE_VECTOR(v2);
+-	FM_ENG_HANDLE(FM_TraceMonsterHull, (Engine[FM_TraceMonsterHull].at(i), (cell)ENTINDEX(pEdict), p_v1, p_v2, (cell)fNoMonsters, (cell)ENTINDEX(pentToSkip), (cell)ptr));
++	FM_ENG_HANDLE(FM_TraceMonsterHull, (Engine[FM_TraceMonsterHull].at(i), (cell)ENTINDEX(pEdict), p_v1, p_v2, (cell)fNoMonsters, (cell)ENTINDEX(pentToSkip), fmHandles.Borrow(ptr, FmHandleKind::Trace)));
+ 	RETURN_META_VALUE(mswi(lastFmRes), (int)mlCellResult);
+ }
+ 
+@@ -171,7 +171,7 @@ int TraceMonsterHull_post(edict_t *pEdict, const float *v1, const float *v2, int
+ 	PREPARE_VECTOR(v1);
+ 	PREPARE_VECTOR(v2);
+ 	origCellRet = META_RESULT_ORIG_RET(int);
+-	FM_ENG_HANDLE_POST(FM_TraceMonsterHull, (EnginePost[FM_TraceMonsterHull].at(i), (cell)ENTINDEX(pEdict), p_v1, p_v2, (cell)fNoMonsters, (cell)ENTINDEX(pentToSkip), (cell)ptr));
++	FM_ENG_HANDLE_POST(FM_TraceMonsterHull, (EnginePost[FM_TraceMonsterHull].at(i), (cell)ENTINDEX(pEdict), p_v1, p_v2, (cell)fNoMonsters, (cell)ENTINDEX(pentToSkip), fmHandles.Borrow(ptr, FmHandleKind::Trace)));
+ 	RETURN_META_VALUE(MRES_IGNORED, (int)mlCellResult);
+ }
+ 
+@@ -180,7 +180,7 @@ void TraceHull(const float *v1, const float *v2, int fNoMonsters, int hullNumber
+ 	gfm_tr = ptr;
+ 	PREPARE_VECTOR(v1);
+ 	PREPARE_VECTOR(v2);
+-	FM_ENG_HANDLE(FM_TraceHull, (Engine[FM_TraceHull].at(i), p_v1, p_v2, (cell)fNoMonsters, (cell)hullNumber, (cell)ENTINDEX(pentToSkip), (cell)ptr));
++	FM_ENG_HANDLE(FM_TraceHull, (Engine[FM_TraceHull].at(i), p_v1, p_v2, (cell)fNoMonsters, (cell)hullNumber, (cell)ENTINDEX(pentToSkip), fmHandles.Borrow(ptr, FmHandleKind::Trace)));
+ 	RETURN_META(mswi(lastFmRes));
+ }
+ 
+@@ -189,7 +189,7 @@ void TraceHull_post(const float *v1, const float *v2, int fNoMonsters, int hullN
+ 	gfm_tr = ptr;
+ 	PREPARE_VECTOR(v1);
+ 	PREPARE_VECTOR(v2);
+-	FM_ENG_HANDLE_POST(FM_TraceHull, (EnginePost[FM_TraceHull].at(i), p_v1, p_v2, (cell)fNoMonsters, (cell)hullNumber, (cell)ENTINDEX(pentToSkip), (cell)ptr));
++	FM_ENG_HANDLE_POST(FM_TraceHull, (EnginePost[FM_TraceHull].at(i), p_v1, p_v2, (cell)fNoMonsters, (cell)hullNumber, (cell)ENTINDEX(pentToSkip), fmHandles.Borrow(ptr, FmHandleKind::Trace)));
+ 	RETURN_META(MRES_IGNORED);
+ }
+ 
+@@ -198,7 +198,7 @@ void TraceModel(const float *v1, const float *v2, int hullNumber, edict_t *pent,
+ 	gfm_tr = ptr;
+ 	PREPARE_VECTOR(v1);
+ 	PREPARE_VECTOR(v2);
+-	FM_ENG_HANDLE(FM_TraceModel, (Engine[FM_TraceModel].at(i), p_v1, p_v2, (cell)hullNumber, (cell)ENTINDEX(pent), (cell)ptr));
++	FM_ENG_HANDLE(FM_TraceModel, (Engine[FM_TraceModel].at(i), p_v1, p_v2, (cell)hullNumber, (cell)ENTINDEX(pent), fmHandles.Borrow(ptr, FmHandleKind::Trace)));
+ 	RETURN_META(mswi(lastFmRes));
+ }
+ 
+@@ -207,7 +207,7 @@ void TraceModel_post(const float *v1, const float *v2, int hullNumber, edict_t *
+ 	gfm_tr = ptr;
+ 	PREPARE_VECTOR(v1);
+ 	PREPARE_VECTOR(v2);
+-	FM_ENG_HANDLE_POST(FM_TraceModel, (EnginePost[FM_TraceModel].at(i), p_v1, p_v2, (cell)hullNumber, (cell)ENTINDEX(pent), (cell)ptr));
++	FM_ENG_HANDLE_POST(FM_TraceModel, (EnginePost[FM_TraceModel].at(i), p_v1, p_v2, (cell)hullNumber, (cell)ENTINDEX(pent), fmHandles.Borrow(ptr, FmHandleKind::Trace)));
+ 	RETURN_META(MRES_IGNORED);
+ }
+ 
+@@ -233,7 +233,7 @@ void TraceSphere(const float *v1, const float *v2, int fNoMonsters, float radius
+ 	gfm_tr = ptr;
+ 	PREPARE_VECTOR(v1);
+ 	PREPARE_VECTOR(v2);
+-	FM_ENG_HANDLE(FM_TraceSphere, (Engine[FM_TraceSphere].at(i), p_v1, p_v2, (cell)fNoMonsters, radius, (cell)ENTINDEX(pentToSkip), (cell)ptr));
++	FM_ENG_HANDLE(FM_TraceSphere, (Engine[FM_TraceSphere].at(i), p_v1, p_v2, (cell)fNoMonsters, radius, (cell)ENTINDEX(pentToSkip), fmHandles.Borrow(ptr, FmHandleKind::Trace)));
+ 	RETURN_META(mswi(lastFmRes));
+ }
+ 
+@@ -242,7 +242,7 @@ void TraceSphere_post(const float *v1, const float *v2, int fNoMonsters, float r
+ 	gfm_tr = ptr;
+ 	PREPARE_VECTOR(v1);
+ 	PREPARE_VECTOR(v2);
+-	FM_ENG_HANDLE_POST(FM_TraceSphere, (EnginePost[FM_TraceSphere].at(i), p_v1, p_v2, (cell)fNoMonsters, radius, (cell)ENTINDEX(pentToSkip), (cell)ptr));
++	FM_ENG_HANDLE_POST(FM_TraceSphere, (EnginePost[FM_TraceSphere].at(i), p_v1, p_v2, (cell)fNoMonsters, radius, (cell)ENTINDEX(pentToSkip), fmHandles.Borrow(ptr, FmHandleKind::Trace)));
+ 	RETURN_META(MRES_IGNORED);
+ }
+ 
+@@ -259,13 +259,13 @@ typedef struct KeyValueData_s
+ */
+ void KeyValue(edict_t* entity, KeyValueData* data)
+ {
+-	FM_ENG_HANDLE(FM_KeyValue, (Engine[FM_KeyValue].at(i), (cell)ENTINDEX(entity), (cell)(data)));
++	FM_ENG_HANDLE(FM_KeyValue, (Engine[FM_KeyValue].at(i), (cell)ENTINDEX(entity), fmHandles.Borrow(data, FmHandleKind::KeyValue)));
+ 	RETURN_META(mswi(lastFmRes));
+ }
+ 
+ void KeyValue_post(edict_t* entity, KeyValueData* data)
+ {
+-	FM_ENG_HANDLE_POST(FM_KeyValue, (EnginePost[FM_KeyValue].at(i), (cell)ENTINDEX(entity), (cell)(data)));
++	FM_ENG_HANDLE_POST(FM_KeyValue, (EnginePost[FM_KeyValue].at(i), (cell)ENTINDEX(entity), fmHandles.Borrow(data, FmHandleKind::KeyValue)));
+ 	RETURN_META(MRES_IGNORED);
+ }
+ 
+@@ -512,7 +512,11 @@ SIMPLE_VOID_HOOK_CONSTEDICT_FLOAT_FLOAT(CrosshairAngle);
+ SIMPLE_VOID_HOOK_CONSTEDICT_INT_INT_INT_INT(FadeClientVolume);
+ 
+ // pfnSetClientMaxspeed
++#if defined(TRUENG_METAMOD_SDK)
++SIMPLE_VOID_HOOK_TYPED_EDICT_FLOAT(SetClientMaxspeed, edict_t);
++#else
+ SIMPLE_VOID_HOOK_CONSTEDICT_FLOAT(SetClientMaxspeed);
++#endif
+ 
+ // pfnPrecacheGeneric
+ SIMPLE_INT_HOOK_CONSTSTRING(PrecacheGeneric);
+@@ -580,16 +584,21 @@ void BuildSoundMsg_post(edict_t *entity, int channel, const char *sample, float
+ 	RETURN_META(MRES_IGNORED);
+ }
+ 
+-int CheckVisibility(const edict_t *entity, unsigned char *pset)
++#if defined(TRUENG_METAMOD_SDK)
++using VisibilityEdict = edict_t;
++#else
++using VisibilityEdict = const edict_t;
++#endif
++int CheckVisibility(VisibilityEdict *entity, unsigned char *pset)
+ {
+-	FM_ENG_HANDLE(FM_CheckVisibility, (Engine[FM_CheckVisibility].at(i), (cell)ENTINDEX(entity), (cell)pset));
++	FM_ENG_HANDLE(FM_CheckVisibility, (Engine[FM_CheckVisibility].at(i), (cell)ENTINDEX(entity), fmHandles.Borrow(pset, FmHandleKind::Visibility)));
+ 	RETURN_META_VALUE(mswi(lastFmRes), (int)mlCellResult);
+ }
+ 
+-int CheckVisibility_post(const edict_t *entity, unsigned char *pset)
++int CheckVisibility_post(VisibilityEdict *entity, unsigned char *pset)
+ {
+ 	origCellRet = META_RESULT_ORIG_RET(int);
+-	FM_ENG_HANDLE(FM_CheckVisibility, (Engine[FM_CheckVisibility].at(i), (cell)ENTINDEX(entity), (cell)pset));
++	FM_ENG_HANDLE_POST(FM_CheckVisibility, (EnginePost[FM_CheckVisibility].at(i), (cell)ENTINDEX(entity), fmHandles.Borrow(pset, FmHandleKind::Visibility)));
+ 	RETURN_META_VALUE(MRES_IGNORED, (int)mlCellResult);
+ }
+ 
+@@ -623,7 +632,7 @@ SIMPLE_INT_HOOK_CONSTSTRING(IsMapValid);
+ int CreateInstancedBaseline(int classname, struct entity_state_s *baseline)
+ {
+ 	g_es_hook = baseline;
+-	FM_ENG_HANDLE(FM_CreateInstancedBaseline, (Engine[FM_CreateInstancedBaseline].at(i), (cell)classname, (cell)baseline));
++	FM_ENG_HANDLE(FM_CreateInstancedBaseline, (Engine[FM_CreateInstancedBaseline].at(i), (cell)classname, fmHandles.Borrow(baseline, FmHandleKind::EntityState)));
+ 	RETURN_META_VALUE(mswi(lastFmRes), (int)mlCellResult);
+ }
+ 
+@@ -631,21 +640,22 @@ int CreateInstancedBaseline_post(int classname, struct entity_state_s *baseline)
+ {
+ 	g_es_hook = baseline;
+ 	origCellRet = META_RESULT_ORIG_RET(int);
+-	FM_ENG_HANDLE_POST(FM_CreateInstancedBaseline, (EnginePost[FM_CreateInstancedBaseline].at(i), (cell)classname, (cell)baseline));
++	FM_ENG_HANDLE_POST(FM_CreateInstancedBaseline, (EnginePost[FM_CreateInstancedBaseline].at(i), (cell)classname, fmHandles.Borrow(baseline, FmHandleKind::EntityState)));
+ 	RETURN_META_VALUE(MRES_IGNORED, (int)mlCellResult);
+ }
+ 
+ char *GetInfoKeyBuffer(edict_t *e)
+ {
+ 	FM_ENG_HANDLE(FM_GetInfoKeyBuffer, (Engine[FM_GetInfoKeyBuffer].at(i), (cell)ENTINDEX(e)));
+-	RETURN_META_VALUE(mswi(lastFmRes), reinterpret_cast<char *>(mlCellResult));
++	RETURN_META_VALUE(mswi(lastFmRes), FmResolveHandle<char>(nullptr, mlCellResult, FmHandleKind::InfoBuffer));
+ }
+ 
+ char *GetInfoKeyBuffer_post(edict_t *e)
+ {
+-	origCellRet = reinterpret_cast<cell>(META_RESULT_ORIG_RET(char *));
+-	FM_ENG_HANDLE(FM_GetInfoKeyBuffer, (Engine[FM_GetInfoKeyBuffer].at(i), (cell)ENTINDEX(e)));
+-	RETURN_META_VALUE(MRES_IGNORED, reinterpret_cast<char *>(mlCellResult));
++	FmBorrowScope resultHandles;
++	origCellRet = resultHandles.Borrow(META_RESULT_ORIG_RET(char *), FmHandleKind::InfoBuffer);
++	FM_ENG_HANDLE_POST(FM_GetInfoKeyBuffer, (EnginePost[FM_GetInfoKeyBuffer].at(i), (cell)ENTINDEX(e)));
++	RETURN_META_VALUE(MRES_IGNORED, FmResolveHandle<char>(nullptr, mlCellResult, FmHandleKind::InfoBuffer));
+ }
+ 
+ void ClientPrintf(edict_t* pEdict, PRINT_TYPE ptype, const char *szMsg)
+@@ -656,7 +666,7 @@ void ClientPrintf(edict_t* pEdict, PRINT_TYPE ptype, const char *szMsg)
+ 
+ void ClientPrintf_post(edict_t* pEdict, PRINT_TYPE ptype, const char *szMsg)
+ {
+-	FM_ENG_HANDLE(FM_ClientPrintf, (Engine[FM_ClientPrintf].at(i), (cell)ENTINDEX(pEdict), (cell)ptype, szMsg));
++	FM_ENG_HANDLE_POST(FM_ClientPrintf, (EnginePost[FM_ClientPrintf].at(i), (cell)ENTINDEX(pEdict), (cell)ptype, szMsg));
+ 	RETURN_META(MRES_IGNORED);
+ }
+ 
+@@ -733,7 +743,11 @@ SIMPLE_VOID_HOOK_EDICT(SpectatorThink);
+ SIMPLE_VOID_HOOK_CONSTSTRING(Sys_Error);
+ 
+ // pfnPM_FindTextureType
++#if defined(TRUENG_METAMOD_SDK)
++SIMPLE_CHAR_HOOK_STRING(PM_FindTextureType);
++#else
+ SIMPLE_CHAR_HOOK_CONSTSTRING(PM_FindTextureType);
++#endif
+ 
+ // pfnRegisterEncoders
+ SIMPLE_VOID_HOOK_VOID(RegisterEncoders);
+@@ -747,21 +761,21 @@ SIMPLE_INT_HOOK_VOID(AllowLagCompensation);
+ void UpdateClientData(const struct edict_s *ent, int sendweapons, struct clientdata_s *cd)
+ {
+ 	g_cd_hook = cd;
+-	FM_ENG_HANDLE(FM_UpdateClientData, (Engine[FM_UpdateClientData].at(i), (cell)ENTINDEX(ent), (cell)sendweapons, (cell)cd));
++	FM_ENG_HANDLE(FM_UpdateClientData, (Engine[FM_UpdateClientData].at(i), (cell)ENTINDEX(ent), (cell)sendweapons, fmHandles.Borrow(cd, FmHandleKind::ClientData)));
+ 	RETURN_META(mswi(lastFmRes));
+ }
+ 
+ void UpdateClientData_post(const struct edict_s *ent, int sendweapons, struct clientdata_s *cd)
+ {
+ 	g_cd_hook = cd;
+-	FM_ENG_HANDLE_POST(FM_UpdateClientData, (EnginePost[FM_UpdateClientData].at(i), (cell)ENTINDEX(ent), (cell)sendweapons, (cell)cd));
++	FM_ENG_HANDLE_POST(FM_UpdateClientData, (EnginePost[FM_UpdateClientData].at(i), (cell)ENTINDEX(ent), (cell)sendweapons, fmHandles.Borrow(cd, FmHandleKind::ClientData)));
+ 	RETURN_META(MRES_IGNORED);
+ }
+ 
+ int AddToFullPack(struct entity_state_s *state, int e, edict_t *ent, edict_t *host, int hostflags, int player, unsigned char *pSet)
+ {
+ 	g_es_hook = state;
+-	FM_ENG_HANDLE(FM_AddToFullPack, (Engine[FM_AddToFullPack].at(i), (cell)state, (cell)e, (cell)ENTINDEX(ent), (cell)ENTINDEX(host), (cell)hostflags, (cell)player, (cell)pSet));
++	FM_ENG_HANDLE(FM_AddToFullPack, (Engine[FM_AddToFullPack].at(i), fmHandles.Borrow(state, FmHandleKind::EntityState), (cell)e, (cell)ENTINDEX(ent), (cell)ENTINDEX(host), (cell)hostflags, (cell)player, fmHandles.Borrow(pSet, FmHandleKind::Visibility)));
+ 	RETURN_META_VALUE(mswi(lastFmRes), (int)mlCellResult);
+ }
+ 
+@@ -769,21 +783,21 @@ int AddToFullPack_post(struct entity_state_s *state, int e, edict_t *ent, edict_
+ {
+ 	g_es_hook = state;
+ 	origCellRet = META_RESULT_ORIG_RET(int);
+-	FM_ENG_HANDLE_POST(FM_AddToFullPack, (EnginePost[FM_AddToFullPack].at(i), (cell)state, (cell)e, (cell)ENTINDEX(ent), (cell)ENTINDEX(host), (cell)hostflags, (cell)player, (cell)pSet));
++	FM_ENG_HANDLE_POST(FM_AddToFullPack, (EnginePost[FM_AddToFullPack].at(i), fmHandles.Borrow(state, FmHandleKind::EntityState), (cell)e, (cell)ENTINDEX(ent), (cell)ENTINDEX(host), (cell)hostflags, (cell)player, fmHandles.Borrow(pSet, FmHandleKind::Visibility)));
+ 	RETURN_META_VALUE(MRES_IGNORED, (int)mlCellResult);
+ }
+ 
+ void CmdStart(const edict_t *player, const struct usercmd_s *cmd, unsigned int random_seed)
+ {
+ 	g_uc_hook = const_cast<usercmd_t *>(cmd);
+-	FM_ENG_HANDLE(FM_CmdStart, (Engine[FM_CmdStart].at(i), (cell)ENTINDEX(player), (cell)cmd, (cell)random_seed));
++	FM_ENG_HANDLE(FM_CmdStart, (Engine[FM_CmdStart].at(i), (cell)ENTINDEX(player), fmHandles.Borrow(cmd, FmHandleKind::UserCmd), (cell)random_seed));
+ 	RETURN_META(mswi(lastFmRes));
+ }
+ 
+ void CmdStart_post(const edict_t *player, const struct usercmd_s *cmd, unsigned int random_seed)
+ {
+ 	g_uc_hook = const_cast<usercmd_t *>(cmd);
+-	FM_ENG_HANDLE_POST(FM_CmdStart, (EnginePost[FM_CmdStart].at(i), (cell)ENTINDEX(player), (cell)cmd, (cell)random_seed));
++	FM_ENG_HANDLE_POST(FM_CmdStart, (EnginePost[FM_CmdStart].at(i), (cell)ENTINDEX(player), fmHandles.Borrow(cmd, FmHandleKind::UserCmd), (cell)random_seed));
+ 	RETURN_META(MRES_IGNORED);
+ }
+ 
+@@ -792,7 +806,7 @@ void CreateBaseline(int player, int eindex, struct entity_state_s *baseline, str
+ 	g_es_hook = baseline;
+ 	PREPARE_VECTOR(player_mins);
+ 	PREPARE_VECTOR(player_maxs);
+-	FM_ENG_HANDLE(FM_CreateBaseline, (Engine[FM_CreateBaseline].at(i), (cell)player, (cell)eindex, (cell)baseline, (cell)ENTINDEX(entity), (cell)playermodelindex, p_player_mins, p_player_maxs));
++	FM_ENG_HANDLE(FM_CreateBaseline, (Engine[FM_CreateBaseline].at(i), (cell)player, (cell)eindex, fmHandles.Borrow(baseline, FmHandleKind::EntityState), (cell)ENTINDEX(entity), (cell)playermodelindex, p_player_mins, p_player_maxs));
+ 	RETURN_META(mswi(lastFmRes));
+ }
+ 
+@@ -801,7 +815,7 @@ void CreateBaseline_post(int player, int eindex, struct entity_state_s *baseline
+ 	g_es_hook = baseline;
+ 	PREPARE_VECTOR(player_mins);
+ 	PREPARE_VECTOR(player_maxs);
+-	FM_ENG_HANDLE_POST(FM_CreateBaseline, (EnginePost[FM_CreateBaseline].at(i), (cell)player, (cell)eindex, (cell)baseline, (cell)ENTINDEX(entity), (cell)playermodelindex, p_player_mins, p_player_maxs));
++	FM_ENG_HANDLE_POST(FM_CreateBaseline, (EnginePost[FM_CreateBaseline].at(i), (cell)player, (cell)eindex, fmHandles.Borrow(baseline, FmHandleKind::EntityState), (cell)ENTINDEX(entity), (cell)playermodelindex, p_player_mins, p_player_maxs));
+ 	RETURN_META(MRES_IGNORED);
+ }
+ 
+diff --git a/modules/fakemeta/forwardmacros.h b/modules/fakemeta/forwardmacros.h
+index 60fc2fe..b25a49b 100644
+--- a/modules/fakemeta/forwardmacros.h
++++ b/modules/fakemeta/forwardmacros.h
+@@ -373,17 +373,18 @@
+ 	RETURN_META(MRES_IGNORED); \
+ 	}
+ 
+-#define SIMPLE_VOID_HOOK_CONSTEDICT_FLOAT(call) \
+-	void call (const edict_t *ent, float blah) \
++#define SIMPLE_VOID_HOOK_TYPED_EDICT_FLOAT(call, edict_type) \
++	void call (edict_type *ent, float blah) \
+ 	{ \
+ 		FM_ENG_HANDLE(FM_##call, (Engine[FM_##call].at(i),  (cell)ENTINDEX((edict_t*)ent), blah)); \
+ 		RETURN_META(mswi(lastFmRes)); \
+ 	} \
+-	void call##_post (const edict_t *ent, float blah) \
++	void call##_post (edict_type *ent, float blah) \
+ 	{ \
+ 		FM_ENG_HANDLE_POST(FM_##call, (EnginePost[FM_##call].at(i),  (cell)ENTINDEX((edict_t*)ent), blah)); \
+ 		RETURN_META(MRES_IGNORED); \
+ 	} 
++#define SIMPLE_VOID_HOOK_CONSTEDICT_FLOAT(call) SIMPLE_VOID_HOOK_TYPED_EDICT_FLOAT(call, const edict_t)
+ #define SIMPLE_VOID_HOOK_CONSTEDICT_FLOAT_FLOAT(call) \
+ 	void call (const edict_t *ent, float blah, float blahb) \
+ 	{ \
+@@ -919,6 +920,7 @@
+ 
+ 
+ #define FM_ENG_HANDLE(pfnCall, pfnArgs) \
++	FmBorrowScope fmHandles; \
+ 	register unsigned int i = 0; \
+ 	clfm(); \
+ 	int fmres = FMRES_IGNORED; \
+@@ -937,6 +939,7 @@
+ 		} \
+ 	}
+ #define FM_ENG_HANDLE_POST(pfnCall, pfnArgs) \
++	FmBorrowScope fmHandles; \
+ 	register unsigned int i = 0; \
+ 	clfm(); \
+ 	int fmres = FMRES_IGNORED; \
+diff --git a/modules/fakemeta/glb.cpp b/modules/fakemeta/glb.cpp
+index d03c13e..a5857b7 100644
+--- a/modules/fakemeta/glb.cpp
++++ b/modules/fakemeta/glb.cpp
+@@ -28,8 +28,13 @@ void initialize_glb_offsets()
+ 	g_glob_offset_table[gl_time] = offsetof(globalvars_t, time);
+ 	DO_OFFSET_GLB(frametime);
+ 	DO_OFFSET_GLB(force_retouch);
++#if defined(TRUENG_METAMOD_SDK)
++	g_glob_offset_table[deathmatch] = offsetof(globalvars_t, deathmatch_);
++	g_glob_offset_table[coop] = offsetof(globalvars_t, coop_);
++#else
+ 	DO_OFFSET_GLB(deathmatch);
+ 	DO_OFFSET_GLB(coop);
++#endif
+ 	DO_OFFSET_GLB(teamplay);
+ 	DO_OFFSET_GLB(serverflags);
+ 	DO_OFFSET_GLB(found_secrets);
+diff --git a/modules/fakemeta/misc.cpp b/modules/fakemeta/misc.cpp
+index 4a3f5a5..43c0aa1 100644
+--- a/modules/fakemeta/misc.cpp
++++ b/modules/fakemeta/misc.cpp
+@@ -16,7 +16,8 @@
+ 
+ static cell AMX_NATIVE_CALL copy_infokey_buffer(AMX *amx, cell *params)
+ {
+-	char *infobuffer = reinterpret_cast<char *>(params[1]);
++	char *infobuffer = FmResolveHandle<char>(amx, params[1], FmHandleKind::InfoBuffer);
++	if (!infobuffer && params[1]) return 0;
+ 
+ 	return MF_SetAmxString(amx, params[2], infobuffer ? infobuffer : "", params[3]);
+ }
+diff --git a/modules/fakemeta/pdata.cpp b/modules/fakemeta/pdata.cpp
+index 870be62..6848574 100644
+--- a/modules/fakemeta/pdata.cpp
++++ b/modules/fakemeta/pdata.cpp
+@@ -13,6 +13,35 @@
+ 
+ #include "fakemeta_amxx.h"
+ 
++#if defined(TRUENG_METAMOD_SDK)
++#define RESOLVE_PDATA_OFFSET(offset, kind, scale) \
++	do { \
++		if ((offset) > INT_MAX / (scale) || \
++			!MF_ResolveLegacyField(TypeConversion.id_to_edict(index), (offset) * (scale), static_cast<int>(kind), &(offset))) { \
++			MF_LogError(amx, AMX_ERR_NATIVE, "%s: desktop private-data offset is not a matching field in this GameDLL", __FUNCTION__); \
++			return 0; \
++		} \
++	} while (0)
++#else
++#define RESOLVE_PDATA_OFFSET(offset, kind, scale) ((offset) *= (scale))
++#endif
++
++// The named-field bridge may translate a legacy word made from adjacent bools.
++// memcpy preserves those bit operations without creating an unaligned C++ ref.
++template <typename T>
++T ReadLegacyField(edict_t *entity, int offset)
++{
++	T value;
++	memcpy(&value, static_cast<const char *>(entity->pvPrivateData) + offset, sizeof(value));
++	return value;
++}
++
++template <typename T>
++void WriteLegacyField(edict_t *entity, int offset, const T &value)
++{
++	memcpy(static_cast<char *>(entity->pvPrivateData) + offset, &value, sizeof(value));
++}
++
+ #if defined PAWN_CELL_SIZE
+ # if PAWN_CELL_SIZE == 16
+ #  define CELL_MIN SHRT_MIN
+@@ -57,8 +86,9 @@ static cell AMX_NATIVE_CALL set_pdata_int(AMX *amx, cell *params)
+ 	else
+ 		iOffset += params[5];
+ #endif
++	RESOLVE_PDATA_OFFSET(iOffset, FieldType::FIELD_INTEGER, 4);
+ 	int iValue=params[3];
+-	set_pdata<int>(TypeConversion.id_to_edict(index), iOffset * 4, iValue); // *4 because macro is char-based, while native is int-based
++	WriteLegacyField<int>(TypeConversion.id_to_edict(index), iOffset, iValue); // *4 because macro is char-based, while native is int-based
+ 	return 1;
+ }
+ 
+@@ -79,8 +109,9 @@ static cell AMX_NATIVE_CALL get_pdata_int(AMX *amx, cell *params)
+ 	else
+ 		iOffset += params[4];
+ #endif
++	RESOLVE_PDATA_OFFSET(iOffset, FieldType::FIELD_INTEGER, 4);
+ 
+-	return get_pdata<int>(TypeConversion.id_to_edict(index), iOffset * 4); // *4 because macro is char-based, while native is int-based
++	return ReadLegacyField<int>(TypeConversion.id_to_edict(index), iOffset); // *4 because macro is char-based, while native is int-based
+ }
+ 
+ // Float
+@@ -101,9 +132,10 @@ static cell AMX_NATIVE_CALL set_pdata_float(AMX *amx, cell *params)
+ 	else
+ 		iOffset += params[5];
+ #endif
++	RESOLVE_PDATA_OFFSET(iOffset, FieldType::FIELD_FLOAT, 4);
+ 
+ 	float fValue=amx_ctof(params[3]);
+-	set_pdata<float>(TypeConversion.id_to_edict(index), iOffset * 4, fValue); // *4 because macro is char-based, while native is int-based
++	WriteLegacyField<float>(TypeConversion.id_to_edict(index), iOffset, fValue); // *4 because macro is char-based, while native is int-based
+ 	return 1;
+ }
+ static cell AMX_NATIVE_CALL get_pdata_float(AMX *amx, cell *params)
+@@ -123,8 +155,9 @@ static cell AMX_NATIVE_CALL get_pdata_float(AMX *amx, cell *params)
+ 	else
+ 		iOffset += params[4];
+ #endif
++	RESOLVE_PDATA_OFFSET(iOffset, FieldType::FIELD_FLOAT, 4);
+ 
+-	return amx_ftoc(get_pdata<float>(TypeConversion.id_to_edict(index), iOffset * 4)); // *4 because macro is char-based, while native is int-based
++	return amx_ftoc(ReadLegacyField<float>(TypeConversion.id_to_edict(index), iOffset)); // *4 because macro is char-based, while native is int-based
+ }
+ 
+ static cell AMX_NATIVE_CALL get_pdata_string(AMX *amx, cell *params)
+@@ -144,12 +177,13 @@ static cell AMX_NATIVE_CALL get_pdata_string(AMX *amx, cell *params)
+ 	else
+ 		iOffset += params[7];
+ #endif
++	RESOLVE_PDATA_OFFSET(iOffset, params[5] ? FieldType::FIELD_STRINGPTR : FieldType::FIELD_STRING, 1);
+ 	edict_t *pEdict = TypeConversion.id_to_edict(index);
+ 
+ 	char *szData;
+ 	if (params[5])
+ 	{
+-		szData = get_pdata<char*>(pEdict, iOffset);
++		szData = ReadLegacyField<char*>(pEdict, iOffset);
+ 	} else {
+ 		szData = get_pdata_direct<char*>(pEdict, iOffset);
+ 	}
+@@ -181,6 +215,7 @@ static cell AMX_NATIVE_CALL set_pdata_string(AMX *amx, cell *params)
+ 	else
+ 		iOffset += params[6];
+ #endif
++	RESOLVE_PDATA_OFFSET(iOffset, params[4] == -1 ? FieldType::FIELD_STRING : FieldType::FIELD_STRINGPTR, 1);
+ 
+ 	edict_t *pEdict = TypeConversion.id_to_edict(index);
+ 
+@@ -193,7 +228,7 @@ static cell AMX_NATIVE_CALL set_pdata_string(AMX *amx, cell *params)
+ 		if (IsBadWritePtr(szData, 1))
+ 			return 0;
+ 	} else {
+-		szData = get_pdata<char*>(pEdict, iOffset);
++		szData = ReadLegacyField<char*>(pEdict, iOffset);
+ 		if (IsBadWritePtr(szData, 1))
+ 			return 0;
+ 
+@@ -208,7 +243,7 @@ static cell AMX_NATIVE_CALL set_pdata_string(AMX *amx, cell *params)
+ 				delete[] szData;
+ 				szData = new char[len + 1];
+ 			}
+-			set_pdata<char*>(pEdict, iOffset, szData);
++			WriteLegacyField<char*>(pEdict, iOffset, szData);
+ 		}
+ 	}
+ 
+@@ -234,8 +269,9 @@ static cell AMX_NATIVE_CALL get_pdata_ent(AMX *amx, cell *params)
+ 	else
+ 		iOffset += params[4];
+ #endif
++	RESOLVE_PDATA_OFFSET(iOffset, FieldType::FIELD_EDICT, 1);
+ 
+-	edict_t *pEdict = get_pdata<edict_t*>(TypeConversion.id_to_edict(index), iOffset);
++	edict_t *pEdict = ReadLegacyField<edict_t*>(TypeConversion.id_to_edict(index), iOffset);
+ 
+ 	if (pEdict == NULL)
+ 	{
+@@ -278,8 +314,9 @@ static cell AMX_NATIVE_CALL set_pdata_ent(AMX *amx, cell *params)
+ 	else
+ 		offset += params[5];
+ #endif
++	RESOLVE_PDATA_OFFSET(offset, FieldType::FIELD_EDICT, 1);
+ 
+-	set_pdata<edict_t*>(TypeConversion.id_to_edict(index), offset, TypeConversion.id_to_edict(entity));
++	WriteLegacyField<edict_t*>(TypeConversion.id_to_edict(index), offset, TypeConversion.id_to_edict(entity));
+ 
+ 	return 1;
+ }
+@@ -301,8 +338,9 @@ static cell AMX_NATIVE_CALL get_pdata_bool(AMX *amx, cell *params)
+ 	else
+ 		offset += params[4];
+ #endif
++	RESOLVE_PDATA_OFFSET(offset, FieldType::FIELD_BOOLEAN, 1);
+ 
+-	return get_pdata<bool>(TypeConversion.id_to_edict(index), offset) ? TRUE : FALSE;
++	return ReadLegacyField<bool>(TypeConversion.id_to_edict(index), offset) ? TRUE : FALSE;
+ }
+ 
+ static cell AMX_NATIVE_CALL set_pdata_bool(AMX *amx, cell *params)
+@@ -324,8 +362,9 @@ static cell AMX_NATIVE_CALL set_pdata_bool(AMX *amx, cell *params)
+ 	else
+ 		offset += params[5];
+ #endif
++	RESOLVE_PDATA_OFFSET(offset, FieldType::FIELD_BOOLEAN, 1);
+ 
+-	set_pdata<bool>(TypeConversion.id_to_edict(index), offset, value);
++	WriteLegacyField<bool>(TypeConversion.id_to_edict(index), offset, value);
+ 
+ 	return 1;
+ }
+@@ -347,8 +386,9 @@ static cell AMX_NATIVE_CALL get_pdata_byte(AMX *amx, cell *params)
+ 	else
+ 		offset += params[4];
+ #endif
++	RESOLVE_PDATA_OFFSET(offset, FieldType::FIELD_CHARACTER, 1);
+ 
+-	return static_cast<cell>(get_pdata<byte>(TypeConversion.id_to_edict(index), offset));
++	return static_cast<cell>(ReadLegacyField<byte>(TypeConversion.id_to_edict(index), offset));
+ }
+ 
+ static cell AMX_NATIVE_CALL set_pdata_byte(AMX *amx, cell *params)
+@@ -370,8 +410,9 @@ static cell AMX_NATIVE_CALL set_pdata_byte(AMX *amx, cell *params)
+ 	else
+ 		offset += params[5];
+ #endif
++	RESOLVE_PDATA_OFFSET(offset, FieldType::FIELD_CHARACTER, 1);
+ 
+-	set_pdata<byte>(TypeConversion.id_to_edict(index), offset, value);
++	WriteLegacyField<byte>(TypeConversion.id_to_edict(index), offset, value);
+ 
+ 	return 1;
+ }
+@@ -393,8 +434,9 @@ static cell AMX_NATIVE_CALL get_pdata_short(AMX *amx, cell *params)
+ 	else
+ 		offset += params[4];
+ #endif
++	RESOLVE_PDATA_OFFSET(offset, FieldType::FIELD_SHORT, 1);
+ 
+-	return static_cast<cell>(get_pdata<short>(TypeConversion.id_to_edict(index), offset));
++	return static_cast<cell>(ReadLegacyField<short>(TypeConversion.id_to_edict(index), offset));
+ }
+ 
+ static cell AMX_NATIVE_CALL set_pdata_short(AMX *amx, cell *params)
+@@ -416,8 +458,9 @@ static cell AMX_NATIVE_CALL set_pdata_short(AMX *amx, cell *params)
+ 	else
+ 		offset += params[5];
+ #endif
++	RESOLVE_PDATA_OFFSET(offset, FieldType::FIELD_SHORT, 1);
+ 
+-	set_pdata<short>(TypeConversion.id_to_edict(index), offset, value);
++	WriteLegacyField<short>(TypeConversion.id_to_edict(index), offset, value);
+ 
+ 	return 1;
+ }
+@@ -439,10 +482,11 @@ static cell AMX_NATIVE_CALL get_pdata_vector(AMX *amx, cell *params)
+ 	else
+ 		offset += params[5];
+ #endif
++	RESOLVE_PDATA_OFFSET(offset, FieldType::FIELD_VECTOR, 1);
+ 
+ 	cell *cpvec = MF_GetAmxAddr(amx, params[3]);
+ 
+-	Vector vec = get_pdata<Vector>(TypeConversion.id_to_edict(index), offset);
++	Vector vec = ReadLegacyField<Vector>(TypeConversion.id_to_edict(index), offset);
+ 
+ 	cpvec[0] = amx_ftoc(vec.x);
+ 	cpvec[1] = amx_ftoc(vec.y);
+@@ -468,12 +512,13 @@ static cell AMX_NATIVE_CALL set_pdata_vector(AMX *amx, cell *params)
+ 	else
+ 		offset += params[5];
+ #endif
++	RESOLVE_PDATA_OFFSET(offset, FieldType::FIELD_VECTOR, 1);
+ 
+ 	cell *pcvec = MF_GetAmxAddr(amx, params[3]);
+ 
+ 	Vector vec(amx_ctof(pcvec[0]), amx_ctof(pcvec[1]), amx_ctof(pcvec[2]));
+ 
+-	set_pdata<Vector>(TypeConversion.id_to_edict(index), offset, vec);
++	WriteLegacyField<Vector>(TypeConversion.id_to_edict(index), offset, vec);
+ 
+ 	return 1;
+ }
+@@ -495,8 +540,9 @@ static cell AMX_NATIVE_CALL get_pdata_ehandle(AMX *amx, cell *params)
+ 	else
+ 		offset += params[4];
+ #endif
++	RESOLVE_PDATA_OFFSET(offset, FieldType::FIELD_EHANDLE, 1);
+ 
+-	edict_t *pEdict = get_pdata<edict_t*>(TypeConversion.id_to_edict(index), offset);
++	edict_t *pEdict = ReadLegacyField<edict_t*>(TypeConversion.id_to_edict(index), offset);
+ 
+ 	if (pEdict == NULL)
+ 	{
+@@ -516,7 +562,7 @@ static cell AMX_NATIVE_CALL get_pdata_ehandle(AMX *amx, cell *params)
+ 		return -1;
+ 	}
+ 
+-	int serialnumber = get_pdata<int>(TypeConversion.id_to_edict(index), offset + 4);
++	int serialnumber = ReadLegacyField<int>(TypeConversion.id_to_edict(index), offset + sizeof(edict_t *));
+ 
+ 	if (pEdict->serialnumber != serialnumber)
+ 	{
+@@ -546,14 +592,15 @@ static cell AMX_NATIVE_CALL set_pdata_ehandle(AMX *amx, cell *params)
+ 	else
+ 		offset += params[5];
+ #endif
++	RESOLVE_PDATA_OFFSET(offset, FieldType::FIELD_EHANDLE, 1);
+ 
+ 	edict_t *pEntity = TypeConversion.id_to_edict(entity);
+ 
+-	set_pdata<edict_t*>(TypeConversion.id_to_edict(index), offset, pEntity);
++	WriteLegacyField<edict_t*>(TypeConversion.id_to_edict(index), offset, pEntity);
+ 
+ 	if (pEntity)
+ 	{
+-		set_pdata<int>(TypeConversion.id_to_edict(index), offset +  4, pEntity->serialnumber);
++		WriteLegacyField<int>(TypeConversion.id_to_edict(index), offset + sizeof(edict_t *), pEntity->serialnumber);
+ 	}
+ 
+ 	return 1;
+diff --git a/modules/fakemeta/pdata_entities.cpp b/modules/fakemeta/pdata_entities.cpp
+index c242026..1473213 100644
+--- a/modules/fakemeta/pdata_entities.cpp
++++ b/modules/fakemeta/pdata_entities.cpp
+@@ -26,7 +26,7 @@ static cell AMX_NATIVE_CALL get_ent_data(AMX *amx, cell *params)
+ 	int element = params[4];
+ 	CHECK_DATA(data, element, BaseFieldType::Integer);
+ 
+-	return PvData::GetInt(entity, data, element);
++	return PvData::GetInt(amx, entity, data, element);
+ }
+ 
+ // native set_ent_data(entity, const class[], const member[], any:value, element = 0);
+@@ -47,7 +47,7 @@ static cell AMX_NATIVE_CALL set_ent_data(AMX *amx, cell *params)
+ 		return 0;
+ 	}
+ 
+-	PvData::SetInt(entity, data, params[4], element);
++	if (!PvData::SetInt(amx, entity, data, params[4], element)) return 0;
+ 
+ 	return 1;
+ }
+diff --git a/modules/fakemeta/pdata_gamerules.cpp b/modules/fakemeta/pdata_gamerules.cpp
+index 2f82925..b132d35 100644
+--- a/modules/fakemeta/pdata_gamerules.cpp
++++ b/modules/fakemeta/pdata_gamerules.cpp
+@@ -25,7 +25,7 @@ static cell AMX_NATIVE_CALL get_gamerules_int(AMX *amx, cell *params)
+ 	int element = params[3];
+ 	CHECK_DATA(data, element, BaseFieldType::Integer);
+ 
+-	return PvData::GetInt(HasRegameDll ? GameRulesRH : *GameRulesAddress, data, element);
++	return PvData::GetInt(amx, HasRegameDll ? GameRulesRH : *GameRulesAddress, data, element);
+ }
+ 
+ // native set_gamerules_int(const class[], const member[], any:value, element = 0);
+@@ -45,7 +45,7 @@ static cell AMX_NATIVE_CALL set_gamerules_int(AMX *amx, cell *params)
+ 		return 0;
+ 	}
+ 
+-	PvData::SetInt(HasRegameDll ? GameRulesRH : *GameRulesAddress, data, params[3], element);
++	if (!PvData::SetInt(amx, HasRegameDll ? GameRulesRH : *GameRulesAddress, data, params[3], element)) return 0;
+ 
+ 	return 0;
+ }
+diff --git a/modules/fakemeta/pdata_shared.h b/modules/fakemeta/pdata_shared.h
+index b1b7d68..9f313d1 100644
+--- a/modules/fakemeta/pdata_shared.h
++++ b/modules/fakemeta/pdata_shared.h
+@@ -13,6 +13,7 @@
+ #include <IGameConfigs.h>
+ #include <HLTypeConversion.h>
+ #include <amtl/am-algorithm.h>
++#include "NativeHandles.h"
+ 
+ extern HLTypeConversion TypeConversion;
+ 
+@@ -73,13 +74,21 @@ enum class BaseFieldType
+ class PvData
+ {
+ public:
++	struct MemberFunctionValue
++	{
++		intptr_t words[2];
++	};
++	static void DestroyMemberFunction(void *value)
++	{
++		delete static_cast<MemberFunctionValue *>(value);
++	}
+ 
+-	static cell GetInt(int index, TypeDescription &data, int element)
++	static cell GetInt(AMX *amx, int index, TypeDescription &data, int element)
+ 	{
+-		return GetInt(TypeConversion.id_to_edict(index)->pvPrivateData, data, element);
++		return GetInt(amx, TypeConversion.id_to_edict(index)->pvPrivateData, data, element);
+ 	}
+ 
+-	static cell GetInt(void *pObject, TypeDescription &data, int element)
++	static cell GetInt(AMX *amx, void *pObject, TypeDescription &data, int element)
+ 	{
+ 		switch (data.fieldType)
+ 		{
+@@ -91,12 +100,23 @@ public:
+ 			case FieldType::FIELD_CLASS:
+ 			case FieldType::FIELD_STRUCTURE:
+ 			{
+-				return get_pdata_direct<cell>(pObject, data.fieldOffset);
++				return FmCreateHandle(get_pdata_direct<void *>(pObject, data.fieldOffset), FmHandleKind::NativePointer, amx, nullptr, pObject);
+ 			}
+ 			case FieldType::FIELD_POINTER:
++			{
++				return FmCreateHandle(get_pdata<void *>(pObject, data.fieldOffset, element), FmHandleKind::NativePointer, amx, nullptr, pObject);
++			}
+ 			case FieldType::FIELD_FUNCTION:
+ 			{
+-				return reinterpret_cast<cell>(get_pdata<void*>(pObject, data.fieldOffset, element));
++#if defined(TRUENG_METAMOD_SDK)
++				auto value = new MemberFunctionValue;
++				memcpy(value, get_pdata_direct<void *>(pObject, data.fieldOffset, element, sizeof(*value)), sizeof(*value));
++				cell handle = FmCreateHandle(value, FmHandleKind::MemberFunction, amx, DestroyMemberFunction);
++				if (!handle) delete value;
++				return handle;
++#else
++				return reinterpret_cast<cell>(get_pdata<void *>(pObject, data.fieldOffset, element));
++#endif
+ 			}
+ 			case FieldType::FIELD_SHORT:
+ 			{
+@@ -130,12 +150,12 @@ public:
+ 	}
+ 
+ 
+-	static void SetInt(int index, TypeDescription &data, cell value, int element)
++	static bool SetInt(AMX *amx, int index, TypeDescription &data, cell value, int element)
+ 	{
+-		SetInt(TypeConversion.id_to_edict(index)->pvPrivateData, data, value, element);
++		return SetInt(amx, TypeConversion.id_to_edict(index)->pvPrivateData, data, value, element);
+ 	}
+ 
+-	static void SetInt(void *pObject, TypeDescription &data, cell value, int element)
++	static bool SetInt(AMX *amx, void *pObject, TypeDescription &data, cell value, int element)
+ 	{
+ 		switch (data.fieldType)
+ 		{
+@@ -146,9 +166,22 @@ public:
+ 				break;
+ 			}
+ 			case FieldType::FIELD_POINTER:
++			{
++				void *pointer = FmResolveHandle<void>(amx, value, FmHandleKind::NativePointer);
++				if (!pointer && value) return false;
++				set_pdata<void*>(pObject, data.fieldOffset, pointer, element);
++				break;
++			}
+ 			case FieldType::FIELD_FUNCTION:
+ 			{
+-				set_pdata<void*>(pObject, data.fieldOffset, reinterpret_cast<void*>(value), element);
++#if defined(TRUENG_METAMOD_SDK)
++				MemberFunctionValue zero = {};
++				auto pointer = value ? FmResolveHandle<MemberFunctionValue>(amx, value, FmHandleKind::MemberFunction) : &zero;
++				if (!pointer) return false;
++				memcpy(get_pdata_direct<void *>(pObject, data.fieldOffset, element, sizeof(*pointer)), pointer, sizeof(*pointer));
++#else
++				set_pdata<void *>(pObject, data.fieldOffset, reinterpret_cast<void *>(value), element);
++#endif
+ 				break;
+ 			}
+ 			case FieldType::FIELD_SHORT:
+@@ -180,7 +213,9 @@ public:
+ 				set_pdata<bool>(pObject, data.fieldOffset, value != 0, element);
+ 				break;
+ 			}
++			default: return false;
+ 		}
++		return true;
+ 	}
+ 
+ 
+diff --git a/modules/geoip/geoip_main.cpp b/modules/geoip/geoip_main.cpp
+index 46273bd..514778a 100644
+--- a/modules/geoip/geoip_main.cpp
++++ b/modules/geoip/geoip_main.cpp
+@@ -61,8 +61,10 @@ void OnGeoipCommand()
+ 			"    Type:          %s\n"
+ 			"    Languages:     ";
+ 
+-		char date[40];
+-		strftime(date, sizeof date, "%Y-%m-%d %H:%M:%S UTC", gmtime(reinterpret_cast<const time_t *>(&HandleDB.metadata.build_epoch)));
++		char date[40] = "";
++		time_t epoch = static_cast<time_t>(HandleDB.metadata.build_epoch);
++		if (tm *utc = gmtime(&epoch))
++			strftime(date, sizeof date, "%Y-%m-%d %H:%M:%S UTC", utc);
+ 
+ 		fprintf(stdout, meta_dump,
+ 				HandleDB.metadata.node_count,
+@@ -70,7 +72,7 @@ void OnGeoipCommand()
+ 				HandleDB.metadata.ip_version,
+ 				HandleDB.metadata.binary_format_major_version,
+ 				HandleDB.metadata.binary_format_minor_version,
+-				HandleDB.metadata.build_epoch,
++				static_cast<unsigned long long>(HandleDB.metadata.build_epoch),
+ 				date,
+ 				HandleDB.metadata.database_type);
+ 
+@@ -214,7 +216,11 @@ bool loadDatabase()
+ 		// MF_BuildPathname not used because backslash
+ 		// makes CreateFileMapping failing under windows.
+ 
++#if defined(__ANDROID__)
++		MF_BuildPathnameR(file, sizeof file, "%s/GeoLite2-%s.mmdb", dataDir, database);
++#else
+ 		ke::SafeSprintf(file, sizeof file, "%s/%s/GeoLite2-%s.mmdb", modName, dataDir, database);
++#endif
+ 
+ 		status = MMDB_open(file, MMDB_MODE_MMAP, &HandleDB);
+ 
+diff --git a/modules/hamsandwich/DataHandler.cpp b/modules/hamsandwich/DataHandler.cpp
+index 9e286a6..67dd706 100644
+--- a/modules/hamsandwich/DataHandler.cpp
++++ b/modules/hamsandwich/DataHandler.cpp
+@@ -45,15 +45,8 @@ CStack< int * > ReturnStatus;
+ 
+ static const char *returntypes[] =
+ {
+-	"void",
+-	"integer",
+-	"float",
+-	"vector",
+-	"string",
+-	"entity",
+-	"entity",
+-	"traceresult",
+-	"iteminfo"
++	"void", "boolean", "integer", "short", "float", "vector", "string",
++	"entity", "entvars", "edict", "traceresult", "iteminfo", "keyvalue"
+ };
+ 
+ static cell AMX_NATIVE_CALL GetHamReturnInteger(AMX *amx, cell *params)
+@@ -180,14 +173,29 @@ static cell AMX_NATIVE_CALL SetHamParamInteger(AMX *amx, cell *params)
+ {
+ 	CHECK_STACK(ParamStack);
+ 	ke::Vector<Data *> *vec = ParamStack.front();
+-	if (vec->length() < (unsigned)params[1]) 
++	if (vec->length() < (unsigned)params[1] || params[1] < 1)
+ 	{ 
+ 		MF_LogError(amx, AMX_ERR_NATIVE, "Invalid parameter number, got %d, expected %d", params[1], vec->length()); 
+ 		return 0; 
+ 	} 
+ 	Data *dat=vec->at(params[1] - 1);
+ 
++#if defined(__ANDROID__)
++	int ret;
++	if (dat->GetType() == RET_KEYVALUE)
++	{
++		void *pointer = MF_GetNativeHandle(params[2], AMXX_HANDLE_KEY_VALUE, amx);
++		if (!pointer)
++		{
++			MF_LogError(amx, AMX_ERR_NATIVE, "Invalid or expired KeyValueData handle.");
++			return 0;
++		}
++		ret = dat->SetPointer(pointer, RET_KEYVALUE);
++	}
++	else ret = dat->SetInt(&params[2]);
++#else
+ 	int ret=dat->SetInt(&params[2]);
++#endif
+ 	PARSE_RETURN();
+ }
+ static cell AMX_NATIVE_CALL SetHamParamTraceResult(AMX *amx, cell *params)
+@@ -200,21 +208,31 @@ static cell AMX_NATIVE_CALL SetHamParamTraceResult(AMX *amx, cell *params)
+ 	}
+ 	CHECK_STACK(ParamStack);
+ 	ke::Vector<Data *> *vec = ParamStack.front();
+-	if (vec->length() < (unsigned)params[1]) 
++	if (vec->length() < (unsigned)params[1] || params[1] < 1)
+ 	{ 
+ 		MF_LogError(amx, AMX_ERR_NATIVE, "Invalid parameter number, got %d, expected %d", params[1], vec->length()); 
+ 		return 0; 
+ 	} 
+ 	Data *dat=vec->at(params[1] - 1);
+ 
++	#if defined(__ANDROID__)
++	void *pointer = MF_GetNativeHandle(params[2], AMXX_HANDLE_TRACE_RESULT, amx);
++	if (!pointer)
++	{
++		MF_LogError(amx, AMX_ERR_NATIVE, "Invalid or expired Ham parameter handle.");
++		return 0;
++	}
++	int ret = dat->SetPointer(pointer, RET_TRACE);
++#else
+ 	int ret=dat->SetInt(&params[2]);
++#endif
+ 	PARSE_RETURN();
+ }
+ static cell AMX_NATIVE_CALL SetHamParamFloat(AMX *amx, cell *params)
+ {
+ 	CHECK_STACK(ParamStack);
+ 	ke::Vector<Data *> *vec = ParamStack.front();
+-	if (vec->length() < (unsigned)params[1] || params[1] < 1) 
++	if (vec->length() < (unsigned)params[1] || params[1] < 1)
+ 	{ 
+ 		MF_LogError(amx, AMX_ERR_NATIVE, "Invalid parameter number, got %d, expected %d", params[1], vec->length()); 
+ 		return 0; 
+@@ -228,7 +246,7 @@ static cell AMX_NATIVE_CALL SetHamParamVector(AMX *amx, cell *params)
+ {
+ 	CHECK_STACK(ParamStack);
+ 	ke::Vector<Data *> *vec = ParamStack.front();
+-	if (vec->length() < (unsigned)params[1]) 
++	if (vec->length() < (unsigned)params[1] || params[1] < 1)
+ 	{ 
+ 		MF_LogError(amx, AMX_ERR_NATIVE, "Invalid parameter number, got %d, expected %d", params[1], vec->length()); 
+ 		return 0; 
+@@ -243,7 +261,7 @@ cell SetParamEntity(AMX *amx, cell *params, bool updateIndex)
+ {
+ 	CHECK_STACK(ParamStack);
+ 	ke::Vector<Data *> *vec = ParamStack.front();
+-	if (vec->length() < (unsigned)params[1])
++	if (vec->length() < (unsigned)params[1] || params[1] < 1)
+ 	{
+ 		MF_LogError(amx, AMX_ERR_NATIVE, "Invalid parameter number, got %d, expected %d", params[1], vec->length());
+ 		return 0;
+@@ -268,7 +286,7 @@ static cell AMX_NATIVE_CALL SetHamParamString(AMX *amx, cell *params)
+ {
+ 	CHECK_STACK(ParamStack);
+ 	ke::Vector<Data *> *vec=ParamStack.front(); 
+-	if (vec->length() < (unsigned)params[1]) 
++	if (vec->length() < (unsigned)params[1] || params[1] < 1)
+ 	{ 
+ 		MF_LogError(amx, AMX_ERR_NATIVE, "Invalid parameter number, got %d, expected %d", params[1], vec->length()); 
+ 		return 0; 
+@@ -290,7 +308,7 @@ static cell AMX_NATIVE_CALL SetHamParamItemInfo(AMX *amx, cell *params)
+ 	CHECK_STACK(ParamStack);
+ 	ke::Vector<Data *> *vec = ParamStack.front();
+ 
+-	if (vec->length() < (unsigned)params[1])
++	if (vec->length() < (unsigned)params[1] || params[1] < 1)
+ 	{
+ 		MF_LogError(amx, AMX_ERR_NATIVE, "Invalid parameter number, got %d, expected %d", params[1], vec->length());
+ 		return 0;
+@@ -298,7 +316,17 @@ static cell AMX_NATIVE_CALL SetHamParamItemInfo(AMX *amx, cell *params)
+ 
+ 	Data *dat = vec->at(params[1] - 1);
+ 
+-	int ret = dat->SetInt(&params[2]);
++	#if defined(__ANDROID__)
++	void *pointer = MF_GetNativeHandle(params[2], AMXX_HANDLE_HAM_ITEMINFO, amx);
++	if (!pointer)
++	{
++		MF_LogError(amx, AMX_ERR_NATIVE, "Invalid or expired Ham parameter handle.");
++		return 0;
++	}
++	int ret = dat->SetPointer(pointer, RET_ITEMINFO);
++#else
++	int ret=dat->SetInt(&params[2]);
++#endif
+ 	PARSE_RETURN();
+ }
+ 
+@@ -319,7 +347,16 @@ static cell AMX_NATIVE_CALL GetHamItemInfo(AMX *amx, cell *params)
+ 		return 0;
+ 	}
+ 
++	#if defined(__ANDROID__)
++	ItemInfo *pItem = static_cast<ItemInfo *>(MF_GetNativeHandle(params[1], AMXX_HANDLE_HAM_ITEMINFO, amx));
++	if (!pItem)
++	{
++		MF_LogError(amx, AMX_ERR_NATIVE, "Invalid or expired ItemInfo handle.");
++		return 0;
++	}
++#else
+ 	ItemInfo *pItem = reinterpret_cast<ItemInfo *>(params[1]);
++#endif
+ 
+ 	switch (type)
+ 	{
+@@ -363,6 +400,25 @@ static cell AMX_NATIVE_CALL GetHamItemInfo(AMX *amx, cell *params)
+ 
+ CStack<ItemInfo *> g_FreeIIs;
+ 
++#if defined(__ANDROID__)
++static void DestroyHamItemInfo(void *pointer)
++{
++	delete static_cast<ItemInfo *>(pointer);
++}
++
++static cell AMX_NATIVE_CALL CreateHamItemInfo(AMX *amx, cell *params)
++{
++	ItemInfo *item = new ItemInfo{};
++	cell handle = MF_CreateNativeHandle(item, AMXX_HANDLE_HAM_ITEMINFO, amx, DestroyHamItemInfo, nullptr);
++	if (!handle) delete item;
++	return handle;
++}
++
++static cell AMX_NATIVE_CALL FreeHamItemInfo(AMX *amx, cell *params)
++{
++	return MF_ReleaseNativeHandle(params[1], AMXX_HANDLE_HAM_ITEMINFO, amx);
++}
++#else
+ static cell AMX_NATIVE_CALL CreateHamItemInfo(AMX *amx, cell *params)
+ {
+ 	ItemInfo *ii;
+@@ -396,6 +452,7 @@ static cell AMX_NATIVE_CALL FreeHamItemInfo(AMX *amx, cell *params)
+ 	return 1;
+ }
+ 
++#endif
+ 
+ static cell AMX_NATIVE_CALL SetHamItemInfo(AMX *amx, cell *params)
+ {
+@@ -405,7 +462,16 @@ static cell AMX_NATIVE_CALL SetHamItemInfo(AMX *amx, cell *params)
+ 		return 0;
+ 	}
+ 
++	#if defined(__ANDROID__)
++	ItemInfo *pItem = static_cast<ItemInfo *>(MF_GetNativeHandle(params[1], AMXX_HANDLE_HAM_ITEMINFO, amx));
++	if (!pItem)
++	{
++		MF_LogError(amx, AMX_ERR_NATIVE, "Invalid or expired ItemInfo handle.");
++		return 0;
++	}
++#else
+ 	ItemInfo *pItem = reinterpret_cast<ItemInfo *>(params[1]);
++#endif
+ 	cell *ptr = MF_GetAmxAddr(amx, params[3]);
+ 	int iLen;
+ 
+diff --git a/modules/hamsandwich/DataHandler.h b/modules/hamsandwich/DataHandler.h
+index d38499b..d6a4e0a 100644
+--- a/modules/hamsandwich/DataHandler.h
++++ b/modules/hamsandwich/DataHandler.h
+@@ -32,7 +32,8 @@ enum
+ 	RET_ENTVAR,
+ 	RET_EDICT,
+ 	RET_TRACE,
+-	RET_ITEMINFO
++	RET_ITEMINFO,
++	RET_KEYVALUE
+ };
+ 
+ typedef struct
+@@ -127,6 +128,7 @@ public:
+ 			*(reinterpret_cast<short *>(m_data)) = *data;
+ 			return 0;
+ 		}
++#if !defined(__ANDROID__)
+ 		else if (IsType(RET_ITEMINFO))
+ 		{
+ 			*(reinterpret_cast<int *>(m_data)) = *data;
+@@ -137,10 +139,21 @@ public:
+ 			*(reinterpret_cast<int *>(m_data))=*data;
+ 			return 0;
+ 		}
++#endif
+ 
+ 		return -1;
+ 	};
+ 
++#if defined(__ANDROID__)
++	int SetPointer(void *pointer, int type)
++	{
++		if (!IsSet()) return -2;
++		if (!IsType(type)) return -1;
++		*static_cast<void **>(m_data) = pointer;
++		return 0;
++	}
++#endif
++
+ 	int SetFloat(cell *data)
+ 	{
+ 		if (!IsSet())
+@@ -274,6 +287,7 @@ public:
+ 
+ 			return 0;
+ 		}
++#if !defined(__ANDROID__)
+ 		else if (IsType(RET_ITEMINFO))
+ 		{
+ 			*data = *(reinterpret_cast<int *>(m_data));
+@@ -286,6 +300,7 @@ public:
+ 
+ 			return 0;
+ 		}
++#endif
+ 
+ 		return -1;
+ 	};
+@@ -347,19 +362,31 @@ public:
+ 		}
+ 		if (IsType(RET_CBASE))
+ 		{
++			#if defined(__ANDROID__)
++			*data = TypeConversion.cbase_to_id(*static_cast<void **>(m_data));
++#else
+ 			*data= TypeConversion.cbase_to_id(m_data);
++#endif
+ 
+ 			return 0;
+ 		}
+ 		else if (IsType(RET_ENTVAR))
+ 		{
++			#if defined(__ANDROID__)
++			*data = TypeConversion.entvars_to_id(*static_cast<entvars_t **>(m_data));
++#else
+ 			*data= TypeConversion.entvars_to_id(reinterpret_cast<entvars_t *>(m_data));
++#endif
+ 
+ 			return 0;
+ 		}
+ 		else if (IsType(RET_EDICT))
+ 		{
++			#if defined(__ANDROID__)
++			*data = TypeConversion.edict_to_id(*static_cast<edict_t **>(m_data));
++#else
+ 			*data = TypeConversion.edict_to_id(reinterpret_cast<edict_t *>(m_data));
++#endif
+ 
+ 			return 0;
+ 		}
+diff --git a/modules/hamsandwich/amxx_api.cpp b/modules/hamsandwich/amxx_api.cpp
+index 0cd66d3..bcb3708 100644
+--- a/modules/hamsandwich/amxx_api.cpp
++++ b/modules/hamsandwich/amxx_api.cpp
+@@ -25,7 +25,11 @@
+ #include "hook_specialbot.h"
+ #include <HLTypeConversion.h>
+ 
++#if defined(__ANDROID__)
++HamTypeConversion TypeConversion;
++#else
+ HLTypeConversion TypeConversion;
++#endif
+ 
+ extern ke::Vector<Hook*> hooks[HAM_LAST_ENTRY_DONT_USE_ME_LOL];
+ extern CHamSpecialBotHandler SpecialbotHandler;
+@@ -38,6 +42,9 @@ extern AMX_NATIVE_INFO pdata_natives_safe[];
+ extern hook_t hooklist[];
+ 
+ int ReadConfig(void);
++#if defined(__ANDROID__)
++void CloseHamConfig();
++#endif
+ 
+ void OnAmxxAttach(void)
+ {
+@@ -98,6 +105,9 @@ extern CStack<ItemInfo *> g_FreeIIs;
+ 
+ void OnAmxxDetach()
+ {
++#if defined(__ANDROID__)
++	CloseHamConfig();
++#endif
+ 	while (!g_FreeIIs.empty())
+ 	{
+ 		delete g_FreeIIs.front();
+@@ -109,6 +119,7 @@ void HamCommand(void);
+ 
+ void OnPluginsUnloaded(void)
+ {
++	SpecialbotHandler.Clear();
+ 	for (size_t i = 0; i < HAM_LAST_ENTRY_DONT_USE_ME_LOL; i++)
+ 	{
+ 		for (size_t j = 0; j < hooks[i].length(); ++j)
+diff --git a/modules/hamsandwich/android_handles.h b/modules/hamsandwich/android_handles.h
+new file mode 100644
+index 0000000..da68b86
+--- /dev/null
++++ b/modules/hamsandwich/android_handles.h
+@@ -0,0 +1,24 @@
++// AMX Mod X Android integration. Licensed under the project's GPLv3+ terms.
++#ifndef TRUENG_HAM_ANDROID_HANDLES_H
++#define TRUENG_HAM_ANDROID_HANDLES_H
++
++#include "amxxmodule.h"
++
++#if defined(__ANDROID__)
++class TruengHamBorrowScope
++{
++public:
++	~TruengHamBorrowScope() { MF_ReleaseNativeHandleLifetime(this); }
++	cell Borrow(void *pointer, int kind)
++	{
++		return pointer ? MF_CreateNativeHandle(pointer, kind, nullptr, nullptr, this) : 0;
++	}
++};
++#define HAM_BORROW_SCOPE() TruengHamBorrowScope __hamHandles;
++#define HAM_POINTER(pointer, kind) __hamHandles.Borrow(pointer, kind)
++#else
++#define HAM_BORROW_SCOPE()
++#define HAM_POINTER(pointer, kind) pointer
++#endif
++
++#endif
+diff --git a/modules/hamsandwich/call_funcs.cpp b/modules/hamsandwich/call_funcs.cpp
+index d3ed798..1430ddb 100644
+--- a/modules/hamsandwich/call_funcs.cpp
++++ b/modules/hamsandwich/call_funcs.cpp
+@@ -76,6 +76,7 @@ inline void *_GetFunction(void *pthis, int id)
+ 	int id=params[2];					\
+ 	CHECK_FUNCTION(func);				\
+ 	CHECK_ENTITY(id);					\
++	CHECK_HAM_ENTITY(id, func);\
+ 	void *pv=TypeConversion.id_to_cbase(id);		\
+ 	bool istramp;						\
+ 	void *__func=GetFunction(pv, func, istramp);	\
+@@ -501,7 +502,11 @@ cell Call_Void_Entvar_Float_Vector_Trace_Int(AMX *amx, cell *params)
+ 	int id3=*MF_GetAmxAddr(amx, params[3]);
+ 	float f4=amx_ctof(*MF_GetAmxAddr(amx, params[4]));
+ 	Vector v5;
++	#if defined(__ANDROID__)
++	TraceResult *tr6 = static_cast<TraceResult *>(MF_GetNativeHandle(*MF_GetAmxAddr(amx, params[6]), AMXX_HANDLE_TRACE_RESULT, amx));
++#else
+ 	TraceResult *tr6=reinterpret_cast<TraceResult *>(*MF_GetAmxAddr(amx, params[6]));
++#endif
+ 	int i7=*MF_GetAmxAddr(amx, params[7]);
+ 
+ 	float *fl5=(float *)MF_GetAmxAddr(amx, params[5]);
+@@ -534,7 +539,11 @@ cell Call_Void_Float_Vector_Trace_Int(AMX *amx, cell *params)
+ 
+ 	float f3=amx_ctof(*MF_GetAmxAddr(amx, params[3]));
+ 	Vector v4;
++	#if defined(__ANDROID__)
++	TraceResult *tr5 = static_cast<TraceResult *>(MF_GetNativeHandle(*MF_GetAmxAddr(amx, params[5]), AMXX_HANDLE_TRACE_RESULT, amx));
++#else
+ 	TraceResult *tr5=reinterpret_cast<TraceResult *>(*MF_GetAmxAddr(amx, params[5]));
++#endif
+ 	int i6=*MF_GetAmxAddr(amx, params[6]);
+ 
+ 	float *fl4=(float *)MF_GetAmxAddr(amx, params[4]);
+@@ -766,7 +775,11 @@ cell Call_Int_ItemInfo(AMX *amx, cell *params)
+ {
+ 	SETUP(1);
+ 
++	#if defined(__ANDROID__)
++	void *ptr = MF_GetNativeHandle(*MF_GetAmxAddr(amx, params[3]), AMXX_HANDLE_HAM_ITEMINFO, amx);
++#else
+ 	void *ptr=reinterpret_cast<void *>(*MF_GetAmxAddr(amx, params[3]));
++#endif
+ 
+ 	if (ptr==0)
+ 	{
+@@ -784,7 +797,11 @@ cell Call_Bool_ItemInfo(AMX *amx, cell *params)
+ {
+ 	SETUP(1);
+ 
++	#if defined(__ANDROID__)
++	void *ptr = MF_GetNativeHandle(*MF_GetAmxAddr(amx, params[3]), AMXX_HANDLE_HAM_ITEMINFO, amx);
++#else
+ 	void *ptr = reinterpret_cast<void *>(*MF_GetAmxAddr(amx, params[3]));
++#endif
+ 
+ 	if (!ptr)
+ 	{
+@@ -2113,3 +2130,18 @@ cell Call_Deprecated(AMX *amx, cell *params)
+ 
+ 	return 0;
+ }
++
++#if defined(__ANDROID__)
++cell Call_Void_KeyValue(AMX *amx, cell *params)
++{
++	SETUP(1);
++	KeyValueData *data = static_cast<KeyValueData *>(MF_GetNativeHandle(*MF_GetAmxAddr(amx, params[3]), AMXX_HANDLE_KEY_VALUE, amx));
++	if (!data)
++	{
++		MF_LogError(amx, AMX_ERR_NATIVE, "Invalid or expired KeyValueData handle.");
++		return 0;
++	}
++	reinterpret_cast<void (*)(void *, KeyValueData *)>(__func)(pv, data);
++	return 1;
++}
++#endif
+diff --git a/modules/hamsandwich/call_funcs.h b/modules/hamsandwich/call_funcs.h
+index b252632..51b4350 100644
+--- a/modules/hamsandwich/call_funcs.h
++++ b/modules/hamsandwich/call_funcs.h
+@@ -221,3 +221,7 @@ cell Call_Void_Short(AMX *amx, cell *params);
+ cell Call_Deprecated(AMX* amx, cell* params);
+ 
+ #endif
++
++#if defined(__ANDROID__)
++cell Call_Void_KeyValue(AMX *amx, cell *params);
++#endif
+diff --git a/modules/hamsandwich/config_parser.cpp b/modules/hamsandwich/config_parser.cpp
+index 411956a..77525a8 100644
+--- a/modules/hamsandwich/config_parser.cpp
++++ b/modules/hamsandwich/config_parser.cpp
+@@ -15,10 +15,73 @@
+ #include "ham_const.h"
+ #include "hooklist.h"
+ #include "offsets.h"
++#if defined(__ANDROID__)
++#include <dlfcn.h>
++#endif
+ 
+ IGameConfig *CommonConfig;
+ IGameConfigManager *ConfigManager;
+ 
++#if defined(__ANDROID__)
++namespace
++{
++void *gameLibrary = nullptr;
++using EntitySlot = int (*)(edict_t *, const char *);
++EntitySlot entitySlot = nullptr;
++}
++
++void CloseHamConfig()
++{
++	if (gameLibrary) dlclose(gameLibrary);
++	gameLibrary = nullptr;
++	entitySlot = nullptr;
++}
++
++bool ValidateHamEntity(AMX *amx, edict_t *entity, const char *name, int expected)
++{
++	if (entitySlot && entitySlot(entity, name) == expected) return true;
++	MF_LogError(amx, AMX_ERR_NATIVE, "Ham function %s is incompatible with this entity's actual GameDLL class.", name);
++	return false;
++}
++
++int ReadConfig(void)
++{
++	CloseHamConfig();
++	if (!gpGamedllFuncs || !gpGamedllFuncs->dllapi_table || !gpGamedllFuncs->dllapi_table->pfnSpawn)
++	{
++		MF_Log("Original GameDLL table is missing; Android Ham hooks are unavailable.");
++		return -1;
++	}
++	Dl_info info{};
++	if (!dladdr(reinterpret_cast<void *>(gpGamedllFuncs->dllapi_table->pfnSpawn), &info) || !info.dli_fname)
++		return -1;
++	gameLibrary = dlopen(info.dli_fname, RTLD_NOW | RTLD_LOCAL);
++	if (!gameLibrary) return -1;
++	using Layout = int (*)(size_t *, size_t *);
++	using Slot = int (*)(const char *);
++	auto layout = reinterpret_cast<Layout>(dlsym(gameLibrary, "Trueng_AMXX_EntityLayout_v1"));
++	auto slot = reinterpret_cast<Slot>(dlsym(gameLibrary, "Trueng_AMXX_HamSlot_v1"));
++	entitySlot = reinterpret_cast<EntitySlot>(dlsym(gameLibrary, "Trueng_AMXX_HamEntitySlot_v1"));
++	size_t pev = 0, base = 0;
++	if (!layout || !slot || !entitySlot || !layout(&pev, &base))
++	{
++		MF_Log("GameDLL has no compatible typed Android Ham metadata; desktop gamedata is not used.");
++		CloseHamConfig();
++		return -1;
++	}
++	Offsets.SetPev(pev);
++	Offsets.SetBase(base);
++	int configured = 0;
++	for (int index = 0; index < HAM_LAST_ENTRY_DONT_USE_ME_LOL; ++index)
++	{
++		const int value = slot(hooklist[index].name);
++		hooklist[index].isset = value >= 0 && !hooklist[index].isremoved;
++		if (hooklist[index].isset) { hooklist[index].vtid = value; ++configured; }
++	}
++	MF_Log("Loaded %d typed GameDLL Ham virtual slots (256 hook targets per signature).", configured);
++	return 1;
++}
++#else
+ int ReadConfig(void)
+ {
+ 	ConfigManager = MF_GetConfigManager();
+@@ -54,3 +117,5 @@ int ReadConfig(void)
+ 
+ 	return 1;
+ }
++
++#endif
+diff --git a/modules/hamsandwich/forward.h b/modules/hamsandwich/forward.h
+index d896d57..c1db9e4 100644
+--- a/modules/hamsandwich/forward.h
++++ b/modules/hamsandwich/forward.h
+@@ -32,9 +32,14 @@ class Forward :public ke::Refcounted<Forward>
+ public:
+ 	int      id;    // id of the forward
+ 	fwdstate state;
+-	Forward(int id_) : id(id_), state(FSTATE_OK)
++#if defined(__ANDROID__)
++	cell handle = 0;
++#endif
++	Forward(int id_, AMX *owner = nullptr) : id(id_), state(FSTATE_OK)
+ 	{
+-		/* do nothing */
++#if defined(__ANDROID__)
++		handle = MF_CreateNativeHandle(this, AMXX_HANDLE_HAM_HOOK, owner, nullptr, this);
++#endif
+ 	};
+ 	Forward() : id(-1), state(FSTATE_INVALID)
+ 	{
+@@ -42,6 +47,9 @@ public:
+ 	}
+ 	~Forward()
+ 	{
++#if defined(__ANDROID__)
++		MF_ReleaseNativeHandleLifetime(this);
++#endif
+ 		MF_UnregisterSPForward(id);
+ 	}
+ 	inline void Set(int i)
+diff --git a/modules/hamsandwich/ham_utils.h b/modules/hamsandwich/ham_utils.h
+index 9b8dfa3..219be1c 100644
+--- a/modules/hamsandwich/ham_utils.h
++++ b/modules/hamsandwich/ham_utils.h
+@@ -18,7 +18,27 @@
+ #include "offsets.h"
+ #include <HLTypeConversion.h>
+ 
++#if defined(__ANDROID__)
++bool ValidateHamEntity(AMX *, edict_t *, const char *, int);
++class HamTypeConversion : public HLTypeConversion
++{
++public:
++	entvars_t *cbase_to_entvar(void *object)
++	{
++		if (!object || !Offsets.IsValid()) return nullptr;
++		// This offset was exported by the currently loaded GameDLL's actual
++		// CBaseEntity type. Avoid scanning every engine edict on each hook.
++		entvars_t *pev = nullptr;
++		memcpy(&pev, static_cast<char *>(object) + Offsets.GetPev(), sizeof(pev));
++		return pev;
++	}
++	edict_t *cbase_to_edict(void *object) { return entvar_to_edict(cbase_to_entvar(object)); }
++	int cbase_to_id(void *object) { return edict_to_id(cbase_to_edict(object)); }
++};
++extern HamTypeConversion TypeConversion;
++#else
+ extern HLTypeConversion TypeConversion;
++#endif
+ 
+ #define CHECK_FUNCTION(x)																			\
+ 	if (x < 0 || x >= HAM_LAST_ENTRY_DONT_USE_ME_LOL) {												\
+@@ -42,11 +62,11 @@ extern HLTypeConversion TypeConversion;
+ 
+ 
+ #define CHECK_ENTITY(x)																	\
+-	if (x < 0 || x > gpGlobals->maxEntities) {											\
++	if (x < 0 || x >= gpGlobals->maxEntities) {											\
+ 		MF_LogError(amx, AMX_ERR_NATIVE, "Entity out of range (%d)", x);				\
+ 		return 0;																		\
+ 	} else {																			\
+-		if (TypeConversion.id_to_edict(x)->free) {										\
++		if (!TypeConversion.id_to_edict(x) || TypeConversion.id_to_edict(x)->free) {										\
+ 			MF_LogError(amx, AMX_ERR_NATIVE, "Invalid entity (%d)", x);					\
+ 			return 0;																	\
+ 		} else if (TypeConversion.id_to_edict(x)->pvPrivateData == NULL) {				\
+@@ -55,6 +75,13 @@ extern HLTypeConversion TypeConversion;
+ 		}																				\
+ 	}
+ 
++#if defined(__ANDROID__)
++#define CHECK_HAM_ENTITY(entity, func) \
++	if (!ValidateHamEntity(amx, TypeConversion.id_to_edict(entity), hooklist[func].name, hooklist[func].vtid)) return 0;
++#else
++#define CHECK_HAM_ENTITY(entity, func)
++#endif
++
+ inline void **EdictToVTable(edict_t *ent)
+ {
+ 	char *btbl = (char *)ent->pvPrivateData;
+diff --git a/modules/hamsandwich/hook.h b/modules/hamsandwich/hook.h
+index 744d69b..69ce420 100644
+--- a/modules/hamsandwich/hook.h
++++ b/modules/hamsandwich/hook.h
+@@ -15,11 +15,19 @@
+ #define HOOK_H
+ 
+ #include "forward.h"
++#if defined(__ANDROID__)
++#include "portable_trampoline.h"
++#include <sys/mman.h>
++#include <unistd.h>
++#else
+ #include "Trampolines.h"
++#endif
+ #include <amtl/am-vector.h>
+ #include <amtl/am-string.h>
+ 
++#if !defined(__ANDROID__)
+ #define ALIGN(ar) ((intptr_t)ar & ~(sysconf(_SC_PAGESIZE)-1))
++#endif
+ 
+ // This is just a simple container for data so I only have to add 1 extra 
+ // parameter to calls that get trampolined
+@@ -38,10 +46,45 @@ public:
+ 	void            *tramp;   // trampoline for this hook
+ 	char			*ent;     // ent name that's being hooked
+ 	int              trampSize;
++#if defined(__ANDROID__)
++	TruengHamTrampoline portable;
++	ke::AString returnedString;
++	const char *KeepString(const ke::AString &value)
++	{
++		returnedString = value.chars();
++		return returnedString.chars();
++	}
++#endif
+ 
+-	Hook(void **vtable_, int entry_, void *target_, bool voidcall, bool retbuf, int paramcount, const char *name) :
++	Hook(void **vtable_, int entry_, void *target_, bool voidcall, bool retbuf, int paramcount, const char *name
++#if defined(__ANDROID__)
++		, TruengHamFactory factory
++#endif
++	) :
+ 		func(NULL), vtable(vtable_), entry(entry_), target(target_), exec(0), del(0), tramp(NULL), trampSize(0)
+ 		{
++#if defined(__ANDROID__)
++			func = vtable[entry];
++			portable = factory(this);
++			tramp = portable.entry;
++			if (tramp)
++			{
++				const long pageSize = sysconf(_SC_PAGESIZE);
++				void *page = reinterpret_cast<void *>(reinterpret_cast<uintptr_t>(&vtable[entry]) & ~(static_cast<uintptr_t>(pageSize) - 1));
++				if (pageSize <= 0 || mprotect(page, static_cast<size_t>(pageSize), PROT_READ | PROT_WRITE) != 0)
++				{
++					portable.release(portable.slot);
++					portable = {};
++					tramp = nullptr;
++				}
++				else
++				{
++					// Vtable data remains writable until hooks are removed, as in
++					// upstream. Trampolines themselves are ordinary APK .text.
++					vtable[entry] = tramp;
++				}
++			}
++#else
+ 			// original function is vtable[entry]
+ 			// to not make the compiler whine, cast vtable to int **
+ 			int **ivtable=(int **)vtable;
+@@ -61,6 +104,7 @@ public:
+ #endif
+ 			ivtable[entry]=(int*)tramp;
+ 
++#endif
+ 			size_t len=strlen(name);
+ 			ent=new char[len+1];
+ 
+@@ -69,6 +113,14 @@ public:
+ 
+ 	~Hook()
+ 	{
++#if defined(__ANDROID__)
++		if (tramp)
++		{
++			if (vtable[entry] == tramp)
++				vtable[entry] = func;
++			portable.release(portable.slot);
++		}
++#else
+ 		// Insert the original function back into the vtable
+ 		int **ivtable=(int **)vtable;
+ 
+@@ -89,6 +141,7 @@ public:
+ 		free(tramp);
+ #endif
+ 
++#endif
+ 		delete[] ent;
+ 
+ 		for (size_t i = 0; i < pre.length(); ++i)
+diff --git a/modules/hamsandwich/hook_callbacks.cpp b/modules/hamsandwich/hook_callbacks.cpp
+index fcf0217..4f19b95 100644
+--- a/modules/hamsandwich/hook_callbacks.cpp
++++ b/modules/hamsandwich/hook_callbacks.cpp
+@@ -30,6 +30,7 @@
+ #include "ham_utils.h"
+ 
+ #include "DataHandler.h"
++#include "android_handles.h"
+ 
+ extern bool gDoForwards;
+ 
+@@ -46,7 +47,7 @@ extern bool gDoForwards;
+ #define POP() delete ReturnStack.front(); ReturnStack.pop(); delete OrigReturnStack.front(); OrigReturnStack.pop();
+ 
+ // Parameter value pushes
+-#define MAKE_VECTOR()															\
++#define MAKE_VECTOR() HAM_BORROW_SCOPE()															\
+ 	int iThis=TypeConversion.cbase_to_id(pthis);											\
+ 	ke::Vector<Data *> *__vec=new ke::Vector<Data *>;							\
+ 	ParamStack.push(__vec);														\
+@@ -61,7 +62,11 @@ extern bool gDoForwards;
+ #define P_CBASE(__PARAM, __INDEX)	__vec->append(new Data(RET_CBASE, (void *) & (__PARAM), reinterpret_cast<int *>(& (__INDEX))));
+ #define P_ENTVAR(__PARAM, __INDEX)	__vec->append(new Data(RET_ENTVAR, (void *) & (__PARAM), reinterpret_cast<int *>(& (__INDEX))));
+ #define P_EDICT(__PARAM, __INDEX)	__vec->append(new Data(RET_EDICT, (void *) & (__PARAM), reinterpret_cast<int *>(& (__INDEX))));
++#if defined(__ANDROID__)
++#define P_TRACE(__PARAM) __vec->append(new Data(RET_TRACE, (void *) &(__PARAM)));
++#else
+ #define P_TRACE(__PARAM)			__vec->append(new Data(RET_TRACE, (void *) (__PARAM)));
++#endif
+ #define P_PTRVECTOR(__PARAM)		__vec->append(new Data(RET_VECTOR, (void *) (__PARAM)));
+ #define P_PTRFLOAT(__PARAM)			__vec->append(new Data(RET_FLOAT, (void *) (__PARAM)));
+ #define P_ITEMINFO(__PARAM)			__vec->append(new Data(RET_ITEMINFO, (void *) & (__PARAM)));
+@@ -128,11 +133,18 @@ extern bool gDoForwards;
+ 			return origret;												\
+ 		}																
+ 
++#if defined(__ANDROID__)
++#define CHECK_RETURN_STR() if (thisresult < HAM_OVERRIDE) return hook->KeepString(origret);
++#else
+ #define CHECK_RETURN_STR()												\
+ 		if (thisresult < HAM_OVERRIDE)									\
+ 		{																\
+ 			return origret.chars();										\
+ 		}
++#endif
++#if defined(__ANDROID__)
++#define CHECK_RETURN_VEC() CHECK_RETURN()
++#else
+ #define CHECK_RETURN_VEC()												\
+ 		if (thisresult < HAM_OVERRIDE)									\
+ 		{																\
+@@ -140,6 +152,7 @@ extern bool gDoForwards;
+ 			return;							\
+ 		}
+ 
++#endif
+ 
+ 
+ 
+@@ -810,6 +823,33 @@ void Hook_Void_Int(Hook *hook, void *pthis, int i1)
+ 	POP()
+ }
+ 
++#if defined(__ANDROID__)
++void Hook_Void_KeyValue(Hook *hook, void *pthis, KeyValueData *data)
++{
++	PUSH_VOID()
++
++	MAKE_VECTOR()
++	__vec->append(new Data(RET_KEYVALUE, &data));
++
++	PRE_START()
++		, HAM_POINTER(data, AMXX_HANDLE_KEY_VALUE)
++	PRE_END()
++
++#if defined(_WIN32)
++	reinterpret_cast<void (__fastcall*)(void*, int, KeyValueData*)>(hook->func)(pthis, 0, data);
++#elif defined(__linux__) || defined(__APPLE__)
++	reinterpret_cast<void (*)(void*, KeyValueData*)>(hook->func)(pthis, data);
++#endif
++
++	POST_START()
++		,HAM_POINTER(data, AMXX_HANDLE_KEY_VALUE)
++	POST_END()
++
++	KILL_VECTOR()
++	POP()
++}
++#endif
++
+ float Hook_Float_Int(Hook *hook, void *pthis, int i1)
+ {
+ 	float ret=0.0;
+@@ -839,7 +879,9 @@ float Hook_Float_Int(Hook *hook, void *pthis, int i1)
+ 	return ret;
+ }
+ 
+-#ifdef _WIN32
++#if defined(__ANDROID__)
++Vector Hook_Vector_Float_Cbase_Int(Hook *hook, void *pthis, float f1, void *cb, int i1)
++#elif defined(_WIN32)
+ void Hook_Vector_Float_Cbase_Int(Hook *hook, void *pthis, Vector *out, float f1, void *cb, int i1)
+ #elif defined(__linux__) || defined(__APPLE__)
+ void Hook_Vector_Float_Cbase_Int(Hook *hook, Vector *out, void *pthis, float f1, void *cb, int i1)
+@@ -879,7 +921,11 @@ void Hook_Vector_Float_Cbase_Int(Hook *hook, Vector *out, void *pthis, float f1,
+ 	POP()
+ 
+ 	CHECK_RETURN_VEC()
++#if defined(__ANDROID__)
++	return ret;
++#else
+ 	memcpy(static_cast<void *>(out), &ret, sizeof(Vector));
++#endif
+ }
+ 
+ void Hook_Void_Cbase_Cbase_Int_Float(Hook *hook, void *pthis, void *cb1, void *cb2, int i1, float f1)
+@@ -926,7 +972,7 @@ void Hook_Void_Entvar_Float_Vector_Trace_Int(Hook *hook, void *pthis, entvars_t
+ 	P_INT(i1)
+ 
+ 	PRE_START()
+-		,iev1, f1, MF_PrepareCellArrayA(reinterpret_cast<cell *>(&v1), 3, false), tr1, i1
++		,iev1, f1, MF_PrepareCellArrayA(reinterpret_cast<cell *>(&v1), 3, false), HAM_POINTER(tr1, AMXX_HANDLE_TRACE_RESULT), i1
+ 	PRE_END()
+ 
+ #if defined(_WIN32)
+@@ -936,7 +982,7 @@ void Hook_Void_Entvar_Float_Vector_Trace_Int(Hook *hook, void *pthis, entvars_t
+ #endif
+ 
+ 	POST_START()
+-		, iev1, f1, MF_PrepareCellArrayA(reinterpret_cast<cell *>(&v1), 3, false), tr1, i1
++		, iev1, f1, MF_PrepareCellArrayA(reinterpret_cast<cell *>(&v1), 3, false), HAM_POINTER(tr1, AMXX_HANDLE_TRACE_RESULT), i1
+ 	POST_END()
+ 
+ 	KILL_VECTOR()
+@@ -954,7 +1000,7 @@ void Hook_Void_Float_Vector_Trace_Int(Hook *hook, void *pthis, float f1, Vector
+ 	P_INT(i1)
+ 
+ 	PRE_START()
+-		, f1, MF_PrepareCellArrayA(reinterpret_cast<cell *>(&v1), 3, false), tr1, i1
++		, f1, MF_PrepareCellArrayA(reinterpret_cast<cell *>(&v1), 3, false), HAM_POINTER(tr1, AMXX_HANDLE_TRACE_RESULT), i1
+ 	PRE_END()
+ 
+ #if defined(_WIN32)
+@@ -964,7 +1010,7 @@ void Hook_Void_Float_Vector_Trace_Int(Hook *hook, void *pthis, float f1, Vector
+ #endif
+ 
+ 	POST_START()
+-		, f1, MF_PrepareCellArrayA(reinterpret_cast<cell *>(&v1), 3, false), tr1, i1
++		, f1, MF_PrepareCellArrayA(reinterpret_cast<cell *>(&v1), 3, false), HAM_POINTER(tr1, AMXX_HANDLE_TRACE_RESULT), i1
+ 	POST_END()
+ 
+ 	KILL_VECTOR()
+@@ -995,7 +1041,11 @@ const char *Hook_Str_Void(Hook *hook, void *pthis)
+ 	POP()
+ 	CHECK_RETURN_STR();
+ 
++#if defined(__ANDROID__)
++	return hook->KeepString(ret);
++#else
+ 	return ret.chars();
++#endif
+ }
+ 
+ void *Hook_Cbase_Void(Hook *hook, void *pthis)
+@@ -1025,7 +1075,9 @@ void *Hook_Cbase_Void(Hook *hook, void *pthis)
+ 
+ }
+ 
+-#ifdef _WIN32
++#if defined(__ANDROID__)
++Vector Hook_Vector_Void(Hook *hook, void *pthis)
++#elif defined(_WIN32)
+ void Hook_Vector_Void(Hook *hook, void *pthis, Vector *out)
+ #elif defined(__linux__) || defined(__APPLE__)
+ void Hook_Vector_Void(Hook *hook, Vector *out, void *pthis)
+@@ -1056,11 +1108,17 @@ void Hook_Vector_Void(Hook *hook, Vector *out, void *pthis)
+ 	KILL_VECTOR()
+ 	POP()
+ 	CHECK_RETURN_VEC()
++#if defined(__ANDROID__)
++	return ret;
++#else
+ 	memcpy(static_cast<void *>(out), &ret, sizeof(Vector));
++#endif
+ 
+ }
+ 
+-#ifdef _WIN32
++#if defined(__ANDROID__)
++Vector Hook_Vector_pVector(Hook *hook, void *pthis, Vector *v1)
++#elif defined(_WIN32)
+ void Hook_Vector_pVector(Hook *hook, void *pthis, Vector *out, Vector *v1)
+ #elif defined(__linux__) || defined(__APPLE__)
+ void Hook_Vector_pVector(Hook *hook, Vector *out, void *pthis, Vector *v1)
+@@ -1094,7 +1152,11 @@ void Hook_Vector_pVector(Hook *hook, Vector *out, void *pthis, Vector *v1)
+ 	KILL_VECTOR()
+ 	POP()
+ 	CHECK_RETURN_VEC()
++#if defined(__ANDROID__)
++	return ret;
++#else
+ 	memcpy(static_cast<void *>(out), &ret, sizeof(Vector));
++#endif
+ }
+ 
+ int Hook_Int_pVector(Hook *hook, void *pthis, Vector *v1)
+@@ -1276,7 +1338,7 @@ int Hook_Int_ItemInfo(Hook *hook, void *pthis, void *iteminfo)
+ 	P_ITEMINFO(iteminfo)
+ 
+ 	PRE_START()
+-		,iteminfo
++		,HAM_POINTER(iteminfo, AMXX_HANDLE_HAM_ITEMINFO)
+ 	PRE_END()
+ #if defined(_WIN32)
+ 	origret = reinterpret_cast<int (__fastcall*)(void*, int, void *)>(hook->func)(pthis, 0, iteminfo);
+@@ -1285,7 +1347,7 @@ int Hook_Int_ItemInfo(Hook *hook, void *pthis, void *iteminfo)
+ #endif
+ 
+ 	POST_START()
+-		,iteminfo
++		,HAM_POINTER(iteminfo, AMXX_HANDLE_HAM_ITEMINFO)
+ 	POST_END()
+ 
+ 	KILL_VECTOR()
+@@ -1307,7 +1369,7 @@ bool Hook_Bool_ItemInfo(Hook *hook, void *pthis, void *iteminfo)
+ 	P_ITEMINFO(iteminfo)
+ 
+ 	PRE_START()
+-		,iteminfo
++		,HAM_POINTER(iteminfo, AMXX_HANDLE_HAM_ITEMINFO)
+ 	PRE_END()
+ #if defined(_WIN32)
+ 	origret = reinterpret_cast<bool (__fastcall*)(void*, int, void *)>(hook->func)(pthis, 0, iteminfo);
+@@ -1316,7 +1378,7 @@ bool Hook_Bool_ItemInfo(Hook *hook, void *pthis, void *iteminfo)
+ #endif
+ 
+ 	POST_START()
+-		,iteminfo
++		,HAM_POINTER(iteminfo, AMXX_HANDLE_HAM_ITEMINFO)
+ 	POST_END()
+ 
+ 	KILL_VECTOR()
+@@ -1462,7 +1524,9 @@ void Hook_Void_Float_Float_Float_Int(Hook* hook, void* pthis, float f1, float f2
+ 	POP()
+ }
+ 
+-#ifdef _WIN32
++#if defined(__ANDROID__)
++Vector Hook_Vector_Float(Hook *hook, void *pthis, float f1)
++#elif defined(_WIN32)
+ void Hook_Vector_Float(Hook *hook, void *pthis, Vector *out, float f1)
+ #elif defined(__linux__) || defined(__APPLE__)
+ void Hook_Vector_Float(Hook *hook, Vector *out, void *pthis, float f1)
+@@ -1496,7 +1560,11 @@ void Hook_Vector_Float(Hook *hook, Vector *out, void *pthis, float f1)
+ 	KILL_VECTOR()
+ 	POP()
+ 	CHECK_RETURN_VEC()
++#if defined(__ANDROID__)
++	return ret;
++#else
+ 	memcpy(static_cast<void *>(out), &ret, sizeof(Vector));
++#endif
+ 
+ }
+ 
+@@ -3252,7 +3320,9 @@ void Hook_Void_Cbase_Bool(Hook *hook, void *pthis, void *p1, bool b1)
+ 	POP()
+ }
+ 
+-#ifdef _WIN32
++#if defined(__ANDROID__)
++Vector Hook_Vector_Vector_Vector_Vector(Hook *hook, void *pthis, Vector v1, Vector v2, Vector v3)
++#elif defined(_WIN32)
+ void Hook_Vector_Vector_Vector_Vector(Hook *hook, void *pthis, Vector *out, Vector v1, Vector v2, Vector v3)
+ #elif defined(__linux__) || defined(__APPLE__)
+ void Hook_Vector_Vector_Vector_Vector(Hook *hook, Vector *out, void *pthis, Vector v1, Vector v2, Vector v3)
+@@ -3294,7 +3364,11 @@ void Hook_Vector_Vector_Vector_Vector(Hook *hook, Vector *out, void *pthis, Vect
+ 	POP()
+ 	CHECK_RETURN_VEC()
+ 
++#if defined(__ANDROID__)
++	return ret;
++#else
+ 	memcpy(static_cast<void *>(out), &ret, sizeof(Vector));
++#endif
+ }
+ 
+ const char *Hook_Str_Str(Hook *hook, void *pthis, const char* str)
+@@ -3329,7 +3403,11 @@ const char *Hook_Str_Str(Hook *hook, void *pthis, const char* str)
+ 	POP()
+ 	CHECK_RETURN_STR();
+ 
++#if defined(__ANDROID__)
++	return hook->KeepString(ret);
++#else
+ 	return ret.chars();
++#endif
+ }
+ 
+ void Hook_Void_Short(Hook *hook, void *pthis, short i1)
+diff --git a/modules/hamsandwich/hook_callbacks.h b/modules/hamsandwich/hook_callbacks.h
+index 097d144..0c2310d 100644
+--- a/modules/hamsandwich/hook_callbacks.h
++++ b/modules/hamsandwich/hook_callbacks.h
+@@ -25,6 +25,13 @@ const bool RB_Void_Void = false;
+ const int PC_Void_Void = 0;
+ void Hook_Void_Void(Hook *hook, void *pthis);
+ 
++#if defined(__ANDROID__)
++const bool RT_Void_KeyValue = true;
++const bool RB_Void_KeyValue = false;
++const int PC_Void_KeyValue = 1;
++void Hook_Void_KeyValue(Hook *hook, void *pthis, KeyValueData *data);
++#endif
++
+ const bool RT_Int_Void = false;
+ const bool RB_Int_Void = false;
+ const int PC_Int_Void = 0;
+@@ -146,7 +153,9 @@ void Hook_Void_Cbase_Cbase_Int_Float(Hook *hook, void *pthis, void *cb1,
+ const bool RT_Vector_Float_Cbase_Int = true;
+ const bool RB_Vector_Float_Cbase_Int = true;
+ const int PC_Vector_Float_Cbase_Int = 4;
+-#if defined(_WIN32)
++#if defined(__ANDROID__)
++Vector Hook_Vector_Float_Cbase_Int(Hook *hook, void *pthis, float f1, void *cb, int i1);
++#elif defined(_WIN32)
+ void Hook_Vector_Float_Cbase_Int(Hook *hook, void *pthis, Vector *out, float f1, void *cb, int i1);
+ #elif defined(__linux__) || defined(__APPLE__)
+ void Hook_Vector_Float_Cbase_Int(Hook *hook, Vector *out, void *pthis, float f1, void *cb, int i1);
+@@ -182,7 +191,9 @@ void *Hook_Cbase_Void(Hook *hook, void *pthis);
+ const bool RT_Vector_Void = true;
+ const bool RB_Vector_Void = true;
+ const int PC_Vector_Void = 1;
+-#if defined(_WIN32)
++#if defined(__ANDROID__)
++Vector Hook_Vector_Void(Hook *hook, void *pthis);
++#elif defined(_WIN32)
+ void Hook_Vector_Void(Hook *hook, void *pthis, Vector *out);
+ #elif defined(__linux__) || defined(__APPLE__)
+ void Hook_Vector_Void(Hook *hook, Vector *out, void *pthis);
+@@ -191,7 +202,9 @@ void Hook_Vector_Void(Hook *hook, Vector *out, void *pthis);
+ const bool RT_Vector_pVector = true;
+ const bool RB_Vector_pVector = true;
+ const int PC_Vector_pVector = 2;
+-#if defined(_WIN32)
++#if defined(__ANDROID__)
++Vector Hook_Vector_pVector(Hook *hook, void *pthis, Vector *v1);
++#elif defined(_WIN32)
+ void Hook_Vector_pVector(Hook *hook, void *pthis, Vector *out, Vector *v1);
+ #elif defined(__linux__) || defined(__APPLE__)
+ void Hook_Vector_pVector(Hook *hook, Vector *out, void *pthis, Vector *v1);
+@@ -271,7 +284,9 @@ void Hook_Void_Float_Float_Float_Int(Hook *hook, void *pthis, float f1, float f2
+ const bool RT_Vector_Float = true;
+ const bool RB_Vector_Float = true;
+ const int PC_Vector_Float = 2;
+-#if defined(_WIN32)
++#if defined(__ANDROID__)
++Vector Hook_Vector_Float(Hook *hook, void *pthis, float f1);
++#elif defined(_WIN32)
+ void Hook_Vector_Float(Hook *hook, void *pthis, Vector *out, float f1);
+ #elif defined(__linux__) || defined(__APPLE__)
+ void Hook_Vector_Float(Hook *hook, Vector *out, void *pthis, float f1);
+@@ -553,7 +568,9 @@ void Hook_Void_Cbase_Bool(Hook *hook, void *pthis, void *p1, bool b1);
+ const bool RT_Vector_Vector_Vector_Vector = true;
+ const bool RB_Vector_Vector_Vector_Vector = true;
+ const int PC_Vector_Vector_Vector_Vector = 10;
+-#if defined(_WIN32)
++#if defined(__ANDROID__)
++Vector Hook_Vector_Vector_Vector_Vector(Hook *hook, void *pthis, Vector v1, Vector v2, Vector v3);
++#elif defined(_WIN32)
+ void Hook_Vector_Vector_Vector_Vector(Hook *hook, void *pthis, Vector *out, Vector v1, Vector v2, Vector v3);
+ #elif defined(__linux__) || defined(__APPLE__)
+ void Hook_Vector_Vector_Vector_Vector(Hook *hook, Vector *out, void *pthis, Vector v1, Vector v2, Vector v3);
+diff --git a/modules/hamsandwich/hook_create.h b/modules/hamsandwich/hook_create.h
+index b9579d9..f37e670 100644
+--- a/modules/hamsandwich/hook_create.h
++++ b/modules/hamsandwich/hook_create.h
+@@ -221,3 +221,7 @@ int Create_Void_Short(AMX *amx, const char *func);
+ int Create_Deprecated(AMX* amx, const char* func);
+ 
+ #endif
++
++#if defined(__ANDROID__)
++#define Create_Void_KeyValue Create_Void_Int
++#endif
+diff --git a/modules/hamsandwich/hook_native.cpp b/modules/hamsandwich/hook_native.cpp
+index 2fc197b..9d4d26f 100644
+--- a/modules/hamsandwich/hook_native.cpp
++++ b/modules/hamsandwich/hook_native.cpp
+@@ -37,14 +37,22 @@ bool gDoForwards=true;
+ ke::Vector<Hook *> hooks[HAM_LAST_ENTRY_DONT_USE_ME_LOL];
+ CHamSpecialBotHandler SpecialbotHandler;
+ 
++#if defined(__ANDROID__)
++#define V(__KEYNAME, __STUFF__) 0, 0, __KEYNAME, false, RT_##__STUFF__, RB_##__STUFF__, PC_##__STUFF__, reinterpret_cast<void *>(Hook_##__STUFF__), Create_##__STUFF__, Call_##__STUFF__, &TruengHamThunks<Hook_##__STUFF__>::Allocate
++#else
+ #define V(__KEYNAME, __STUFF__) 0, 0, __KEYNAME, false, RT_##__STUFF__, RB_##__STUFF__, PC_##__STUFF__, reinterpret_cast<void *>(Hook_##__STUFF__), Create_##__STUFF__, Call_##__STUFF__
++#endif
+ #define V_REMOVED(__KEYNAME) 0, 0, __KEYNAME, true, RT_Void_Void, RB_Void_Void, PC_Void_Void, nullptr, 0, 0
+ 
+ hook_t hooklist[] =
+ {
+ 	{ V("spawn",					Void_Void) },
+ 	{ V("precache",					Void_Void) },
++#if defined(__ANDROID__)
++	{ V("keyvalue", Void_KeyValue) },
++#else
+ 	{ V("keyvalue",					Void_Int) },
++#endif
+ 	{ V("objectcaps",				Int_Void) },
+ 	{ V("activate",					Void_Void) },
+ 	{ V("setobjectcollisionbox",	Void_Void) },
+@@ -607,6 +615,12 @@ static cell AMX_NATIVE_CALL RegisterHam(AMX *amx, cell *params)
+ 
+ 	// create an entity, assign it the gamedll's class, hook it and destroy it
+ 	edict_t *Entity=CREATE_ENTITY();
++	if (!Entity)
++	{
++		MF_LogError(amx, AMX_ERR_NATIVE, "Could not allocate entity for Ham registration.");
++		return 0;
++	}
++
+ 
+ 	CALL_GAME_ENTITY(PLID,classname.chars(),&Entity->v);
+ 
+@@ -618,6 +632,13 @@ static cell AMX_NATIVE_CALL RegisterHam(AMX *amx, cell *params)
+ 
+ 		return 0;
+ 	}
++#if defined(__ANDROID__)
++	if (!ValidateHamEntity(amx, Entity, hooklist[func].name, hooklist[func].vtid))
++	{
++		REMOVE_ENTITY(Entity);
++		return 0;
++	}
++#endif
+ 	void **vtable=GetVTable(Entity->pvPrivateData, Offsets.GetBase());
+ 
+ 	REMOVE_ENTITY(Entity);
+@@ -648,16 +669,21 @@ static cell AMX_NATIVE_CALL RegisterHam(AMX *amx, cell *params)
+ 		enableSpecialBot = params[5] > 0;
+ 	}
+ 
+-	Forward *pfwd = new Forward(fwd);
++	Forward *pfwd = new Forward(fwd, amx);
+ 	pfwd->AddRef();
+-
+-	// We've passed all tests...
+-	if (strcmp(classname.chars(), "player") == 0 && enableSpecialBot)
++#if defined(__ANDROID__)
++	if (!pfwd->handle)
+ 	{
+-		SpecialbotHandler.RegisterHamSpecialBot(amx, func, function.chars(), post, pfwd);
++		pfwd->Release();
++		MF_LogError(amx, AMX_ERR_NATIVE, "Could not allocate Ham hook handle.");
++		return 0;
+ 	}
++#endif
++
++	// We've passed all tests...
++
+ 
+-	int **ivtable=(int **)vtable;
++	void **ivtable = vtable;
+ 
+ 	void *vfunction=(void *)ivtable[hooklist[func].vtid];
+ 
+@@ -676,12 +702,33 @@ static cell AMX_NATIVE_CALL RegisterHam(AMX *amx, cell *params)
+ 			{
+ 				hooks[func].at(i)->pre.append(pfwd);
+ 			}
++			if (strcmp(classname.chars(), "player") == 0 && enableSpecialBot)
++			{
++				SpecialbotHandler.RegisterHamSpecialBot(amx, func, function.chars(), post, pfwd);
++			}
++#if defined(__ANDROID__)
++			return pfwd->handle;
++#else
+ 			return reinterpret_cast<cell>(pfwd);
++#endif
+ 		}
+ 	}
+ 
+ 	// If we got here, the function is not hooked
+-	Hook *hook = new Hook(vtable, hooklist[func].vtid, hooklist[func].targetfunc, hooklist[func].isvoid, hooklist[func].needsretbuf, hooklist[func].paramcount, classname.chars());
++	Hook *hook = new Hook(vtable, hooklist[func].vtid, hooklist[func].targetfunc, hooklist[func].isvoid, hooklist[func].needsretbuf, hooklist[func].paramcount, classname.chars()
++#if defined(__ANDROID__)
++		, hooklist[func].factory
++#endif
++	);
++#if defined(__ANDROID__)
++	if (!hook->tramp)
++	{
++		delete hook;
++		pfwd->Release();
++		MF_LogError(amx, AMX_ERR_NATIVE, "Cannot install Ham hook: typed thunk pool full (256 per signature) or vtable page is not writable.");
++		return 0;
++	}
++#endif
+ 	hooks[func].append(hook);
+ 
+ 	if (post)
+@@ -693,7 +740,15 @@ static cell AMX_NATIVE_CALL RegisterHam(AMX *amx, cell *params)
+ 		hook->pre.append(pfwd);
+ 	}
+ 
++	if (strcmp(classname.chars(), "player") == 0 && enableSpecialBot)
++	{
++		SpecialbotHandler.RegisterHamSpecialBot(amx, func, function.chars(), post, pfwd);
++	}
++#if defined(__ANDROID__)
++	return pfwd->handle;
++#else
+ 	return reinterpret_cast<cell>(pfwd);
++#endif
+ }
+ // RegisterHamFromEntity(Ham:function, EntityId, const Callback[], Post=0);
+ static cell AMX_NATIVE_CALL RegisterHamFromEntity(AMX *amx, cell *params)
+@@ -719,6 +774,9 @@ static cell AMX_NATIVE_CALL RegisterHamFromEntity(AMX *amx, cell *params)
+ 
+ 		return 0;
+ 	}
++#if defined(__ANDROID__)
++	if (!ValidateHamEntity(amx, Entity, hooklist[func].name, hooklist[func].vtid)) return 0;
++#endif
+ 	void **vtable=GetVTable(Entity->pvPrivateData, Offsets.GetBase());
+ 
+ 	if (vtable == NULL)
+@@ -741,10 +799,18 @@ static cell AMX_NATIVE_CALL RegisterHamFromEntity(AMX *amx, cell *params)
+ 
+ 	// We've passed all tests...
+ 
+-	Forward *pfwd = new Forward(fwd);
++	Forward *pfwd = new Forward(fwd, amx);
+ 	pfwd->AddRef();
++#if defined(__ANDROID__)
++	if (!pfwd->handle)
++	{
++		pfwd->Release();
++		MF_LogError(amx, AMX_ERR_NATIVE, "Could not allocate Ham hook handle.");
++		return 0;
++	}
++#endif
+ 
+-	int **ivtable=(int **)vtable;
++	void **ivtable = vtable;
+ 
+ 	void *vfunction=(void *)ivtable[hooklist[func].vtid];
+ 
+@@ -763,7 +829,11 @@ static cell AMX_NATIVE_CALL RegisterHamFromEntity(AMX *amx, cell *params)
+ 			{
+ 				hooks[func].at(i)->pre.append(pfwd);
+ 			}
++			#if defined(__ANDROID__)
++			return pfwd->handle;
++#else
+ 			return reinterpret_cast<cell>(pfwd);
++#endif
+ 		}
+ 	}
+ 
+@@ -774,7 +844,20 @@ static cell AMX_NATIVE_CALL RegisterHamFromEntity(AMX *amx, cell *params)
+ 	ke::SafeSprintf(classname, sizeof(classname), "%s", STRING(Entity->v.classname));
+ 
+ 	// If we got here, the function is not hooked
+-	Hook *hook = new Hook(vtable, hooklist[func].vtid, hooklist[func].targetfunc, hooklist[func].isvoid, hooklist[func].needsretbuf, hooklist[func].paramcount, classname);
++	Hook *hook = new Hook(vtable, hooklist[func].vtid, hooklist[func].targetfunc, hooklist[func].isvoid, hooklist[func].needsretbuf, hooklist[func].paramcount, classname
++#if defined(__ANDROID__)
++		, hooklist[func].factory
++#endif
++	);
++#if defined(__ANDROID__)
++	if (!hook->tramp)
++	{
++		delete hook;
++		pfwd->Release();
++		MF_LogError(amx, AMX_ERR_NATIVE, "Cannot install Ham hook: typed thunk pool full (256 per signature) or vtable page is not writable.");
++		return 0;
++	}
++#endif
+ 	hooks[func].append(hook);
+ 
+ 	if (post)
+@@ -786,7 +869,11 @@ static cell AMX_NATIVE_CALL RegisterHamFromEntity(AMX *amx, cell *params)
+ 		hook->pre.append(pfwd);
+ 	}
+ 
++	#if defined(__ANDROID__)
++	return pfwd->handle;
++#else
+ 	return reinterpret_cast<cell>(pfwd);
++#endif
+ }
+ static cell AMX_NATIVE_CALL ExecuteHam(AMX *amx, cell *params)
+ {
+@@ -823,7 +910,11 @@ static cell AMX_NATIVE_CALL IsHamValid(AMX *amx, cell *params)
+ 
+ static cell AMX_NATIVE_CALL DisableHamForward(AMX *amx, cell *params)
+ {
++	#if defined(__ANDROID__)
++	Forward *fwd = static_cast<Forward *>(MF_GetNativeHandle(params[1], AMXX_HANDLE_HAM_HOOK, amx));
++#else
+ 	Forward *fwd=reinterpret_cast<Forward *>(params[1]);
++#endif
+ 
+ 	if (fwd == 0)
+ 	{
+@@ -836,7 +927,11 @@ static cell AMX_NATIVE_CALL DisableHamForward(AMX *amx, cell *params)
+ }
+ static cell AMX_NATIVE_CALL EnableHamForward(AMX *amx, cell *params)
+ {
++	#if defined(__ANDROID__)
++	Forward *fwd = static_cast<Forward *>(MF_GetNativeHandle(params[1], AMXX_HANDLE_HAM_HOOK, amx));
++#else
+ 	Forward *fwd=reinterpret_cast<Forward *>(params[1]);
++#endif
+ 
+ 	if (fwd == 0)
+ 	{
+diff --git a/modules/hamsandwich/hook_specialbot.cpp b/modules/hamsandwich/hook_specialbot.cpp
+index 9f9469e..b980e49 100644
+--- a/modules/hamsandwich/hook_specialbot.cpp
++++ b/modules/hamsandwich/hook_specialbot.cpp
+@@ -27,11 +27,13 @@ CRegisterHamParams::CRegisterHamParams(AMX *arg_amx, int &arg_func, const char *
+ 	strcpy(function, arg_function);
+ 	post = arg_post;
+ 	pfwd = arg_pfwd;
++	pfwd->AddRef();
+ }
+ 
+ CRegisterHamParams::~CRegisterHamParams()
+ {
+ 	delete[] function;
++	pfwd->Release();
+ }
+ 
+ 
+@@ -40,12 +42,21 @@ CHamSpecialBotHandler::CHamSpecialBotHandler()
+ 	m_specialbot_vtable = NULL;
+ }
+ 
++void CHamSpecialBotHandler::Clear()
++{
++	for (size_t index = 0; index < m_RHP_list.length(); ++index)
++		delete m_RHP_list.at(index);
++	m_RHP_list.clear();
++	m_specialbot_vtable = nullptr;
++}
++
+ void CHamSpecialBotHandler::CheckClientKeyValue(int &clientIndex, char *infobuffer, const char *key, const char *value)
+ {
+ 	if(m_specialbot_vtable != NULL)
+ 		return;
+ 
+ 	edict_t *pEdict = MF_GetPlayerEdict(clientIndex);
++	if (!pEdict || pEdict->free || !pEdict->pvPrivateData) return;
+ 	if((pEdict->v.flags & FL_FAKECLIENT) != FL_FAKECLIENT)
+ 	{
+ 		const char *auth = GETPLAYERAUTHID(pEdict); 	 
+@@ -87,7 +98,7 @@ void CHamSpecialBotHandler::RegisterChecked(AMX *amx, int &func, const char *fun
+ 	pfwd->AddRef();
+ 
+ 	void **vtable = m_specialbot_vtable;
+-	int **ivtable=(int **)vtable;
++	void **ivtable = vtable;
+ 
+ 	void *vfunction=(void *)ivtable[hooklist[func].vtid];
+ 
+@@ -111,7 +122,20 @@ void CHamSpecialBotHandler::RegisterChecked(AMX *amx, int &func, const char *fun
+ 	char classname[] = "player";
+ 
+ 	// If we got here, the function is not hooked
+-	Hook *hook = new Hook(vtable, hooklist[func].vtid, hooklist[func].targetfunc, hooklist[func].isvoid, hooklist[func].needsretbuf, hooklist[func].paramcount, classname);
++	Hook *hook = new Hook(vtable, hooklist[func].vtid, hooklist[func].targetfunc, hooklist[func].isvoid, hooklist[func].needsretbuf, hooklist[func].paramcount, classname
++#if defined(__ANDROID__)
++		, hooklist[func].factory
++#endif
++	);
++#if defined(__ANDROID__)
++	if (!hook->tramp)
++	{
++		delete hook;
++		pfwd->Release();
++		MF_LogError(amx, AMX_ERR_NATIVE, "Cannot install special-bot Ham hook: typed thunk pool full or vtable page is not writable.");
++		return;
++	}
++#endif
+ 	hooks[func].append(hook);
+ 
+ 	if (post)
+diff --git a/modules/hamsandwich/hook_specialbot.h b/modules/hamsandwich/hook_specialbot.h
+index 6f47c4a..b492d36 100644
+--- a/modules/hamsandwich/hook_specialbot.h
++++ b/modules/hamsandwich/hook_specialbot.h
+@@ -37,6 +37,7 @@ class CHamSpecialBotHandler
+ {
+ public:
+ 	CHamSpecialBotHandler();
++	void Clear();
+ 	void CheckClientKeyValue(int &clientIndex, char *infobuffer, const char *key, const char *value);
+ 	void RegisterHamSpecialBot(AMX *amx, int &func, const char *function, int &post, Forward *pfwd);
+ 
+diff --git a/modules/hamsandwich/hooklist.h b/modules/hamsandwich/hooklist.h
+index bc48aa0..19ea759 100644
+--- a/modules/hamsandwich/hooklist.h
++++ b/modules/hamsandwich/hooklist.h
+@@ -14,6 +14,10 @@
+ #ifndef HOOKLIST_T_H
+ #define HOOKLIST_T_H
+ 
++#if defined(__ANDROID__)
++#include "portable_trampoline.h"
++#endif
++
+ typedef struct hook_s
+ {
+ 	int isset;								// whether or not this hook is registered with hamdata
+@@ -26,6 +30,9 @@ typedef struct hook_s
+ 	void *targetfunc;						// the target hook
+ 	int (*makefunc)(AMX *, const char*);	// function that creates forwards
+ 	cell (*call)(AMX *, cell*);				// function to call the vcall
++#if defined(__ANDROID__)
++	TruengHamFactory factory;
++#endif
+ } hook_t;
+ 
+ extern hook_t hooklist[];
+diff --git a/modules/hamsandwich/pdata.cpp b/modules/hamsandwich/pdata.cpp
+index f71b0bb..b11fc3b 100644
+--- a/modules/hamsandwich/pdata.cpp
++++ b/modules/hamsandwich/pdata.cpp
+@@ -64,7 +64,17 @@ static cell AMX_NATIVE_CALL get_pdata_cbase_safe(AMX *amx, cell *params)
+ 		MF_LogError(amx, AMX_ERR_NATIVE, "Invalid offset provided. (got: %d)", iOffset);
+ 		return 0;
+ 	}
+-	void *ptr = get_pdata<void*>(TypeConversion.id_to_edict(index), iOffset * 4); // *4 because macro is char-based and native is int-based.
++#if defined(__ANDROID__)
++	int nativeOffset;
++	if (!MF_ResolveLegacyField(TypeConversion.id_to_edict(index), iOffset * 4, FIELD_CLASSPTR, &nativeOffset))
++	{
++		MF_LogError(amx, AMX_ERR_NATIVE, "Unknown or incompatible private CBaseEntity field offset %d.", iOffset);
++		return 0;
++	}
++	void *ptr = get_pdata<void*>(TypeConversion.id_to_edict(index), nativeOffset);
++#else
++	void *ptr = get_pdata<void*>(TypeConversion.id_to_edict(index), iOffset * 4);
++#endif // *4 because macro is char-based and native is int-based.
+ 
+ 	if (!ptr)
+ 	{
+@@ -102,7 +112,17 @@ static cell AMX_NATIVE_CALL get_pdata_cbase(AMX *amx, cell *params)
+ 		MF_LogError(amx, AMX_ERR_NATIVE, "Invalid offset provided. (got: %d)", iOffset);
+ 		return 0;
+ 	}
++#if defined(__ANDROID__)
++	int nativeOffset;
++	if (!MF_ResolveLegacyField(TypeConversion.id_to_edict(index), iOffset * 4, FIELD_CLASSPTR, &nativeOffset))
++	{
++		MF_LogError(amx, AMX_ERR_NATIVE, "Unknown or incompatible private CBaseEntity field offset %d.", iOffset);
++		return 0;
++	}
++	void *ptr = get_pdata<void*>(TypeConversion.id_to_edict(index), nativeOffset);
++#else
+ 	void *ptr = get_pdata<void*>(TypeConversion.id_to_edict(index), iOffset * 4);
++#endif
+ 
+ 	return TypeConversion.cbase_to_id(ptr);
+ }
+@@ -133,13 +153,24 @@ static cell AMX_NATIVE_CALL set_pdata_cbase(AMX *amx, cell *params)
+ 		return 0;
+ 	}
+ 
++#if defined(__ANDROID__)
++	int nativeOffset;
++	if (!MF_ResolveLegacyField(TypeConversion.id_to_edict(index), iOffset * 4, FIELD_CLASSPTR, &nativeOffset))
++	{
++		MF_LogError(amx, AMX_ERR_NATIVE, "Unknown or incompatible private CBaseEntity field offset %d.", iOffset);
++		return 0;
++	}
++#else
++	const int nativeOffset = iOffset * 4;
++#endif
++
+ 	if (target == -1)
+ 	{
+-		set_pdata<void*>(TypeConversion.id_to_edict(index), iOffset * 4, nullptr);
++		set_pdata<void*>(TypeConversion.id_to_edict(index), nativeOffset, nullptr);
+ 	}
+ 	else
+ 	{
+-		set_pdata<void*>(TypeConversion.id_to_edict(index), iOffset * 4, TypeConversion.id_to_cbase(target));
++		set_pdata<void*>(TypeConversion.id_to_edict(index), nativeOffset, TypeConversion.id_to_cbase(target));
+ 	}
+ 
+ 	return 1;
+diff --git a/modules/hamsandwich/portable_trampoline.h b/modules/hamsandwich/portable_trampoline.h
+new file mode 100644
+index 0000000..2737285
+--- /dev/null
++++ b/modules/hamsandwich/portable_trampoline.h
+@@ -0,0 +1,65 @@
++// AMX Mod X Android integration. Licensed under the project's GPLv3+ terms.
++#ifndef TRUENG_HAM_PORTABLE_TRAMPOLINE_H
++#define TRUENG_HAM_PORTABLE_TRAMPOLINE_H
++
++#include <array>
++#include <cstddef>
++#include <utility>
++
++class Hook;
++
++struct TruengHamTrampoline
++{
++	void *entry = nullptr;
++	std::size_t slot = 0;
++	void (*release)(std::size_t) = nullptr;
++};
++
++using TruengHamFactory = TruengHamTrampoline (*)(Hook *);
++
++// Each signature has 256 compiled thunks. The compiler implements the actual
++// target ABI, including ARM64 x8 result buffers for the nontrivial HL Vector.
++// No code is generated into writable memory. Context is passed directly to
++// the 5488 callback, so a nested hook cannot overwrite an outer invocation.
++template <auto Callback> struct TruengHamThunks;
++
++template <typename Result, typename... Args, Result (*Callback)(Hook *, Args...)>
++struct TruengHamThunks<Callback>
++{
++	static constexpr std::size_t Capacity = 256;
++	using Entry = Result (*)(Args...);
++	inline static std::array<Hook *, Capacity> owners{};
++
++	template <std::size_t Slot>
++	static Result Invoke(Args... args)
++	{
++		return Callback(owners[Slot], args...);
++	}
++
++	template <std::size_t... Slots>
++	static constexpr std::array<Entry, Capacity> Entries(std::index_sequence<Slots...>)
++	{
++		return {{ &Invoke<Slots>... }};
++	}
++
++	static void Release(std::size_t slot)
++	{
++		owners[slot] = nullptr;
++	}
++
++	static TruengHamTrampoline Allocate(Hook *owner)
++	{
++		static constexpr auto entries = Entries(std::make_index_sequence<Capacity>{});
++		for (std::size_t slot = 0; slot < Capacity; ++slot)
++		{
++			if (!owners[slot])
++			{
++				owners[slot] = owner;
++				return { reinterpret_cast<void *>(entries[slot]), slot, &Release };
++			}
++		}
++		return {};
++	}
++};
++
++#endif
+diff --git a/modules/nvault/NVault.cpp b/modules/nvault/NVault.cpp
+index 4da289f..df34a24 100644
+--- a/modules/nvault/NVault.cpp
++++ b/modules/nvault/NVault.cpp
+@@ -78,14 +78,20 @@ VaultError NVault::_ReadFromFile()
+ 		if (!br.ReadUInt32(magic)) goto fail;
+ 			
+ 		if (magic != VAULT_MAGIC)
++		{
++			fclose(fp);
+ 			return Vault_BadFile;
++		}
+ 			
+ 			
+ 		uint16_t version;
+ 		if (!br.ReadUInt16(version)) goto fail;
+ 		
+ 		if (version != VAULT_VERSION)
++		{
++			fclose(fp);
+ 			return Vault_OldFile;
++		}
+ 			
+ 		int32_t entries;
+ 
+@@ -146,6 +152,8 @@ fail:
+ //	}
+ 
+ success:
++	delete [] key;
++	delete [] val;
+ 	fclose(fp);
+ 
+ 	return Vault_Ok;
+@@ -260,6 +268,8 @@ bool NVault::Close()
+ 	{
+ 		m_Journal->End();
+ 		m_Journal->Erase();
++		delete m_Journal;
++		m_Journal = NULL;
+ 	}
+ 
+ 	m_Open = false;
+diff --git a/modules/nvault/amxxapi.cpp b/modules/nvault/amxxapi.cpp
+index ec48a55..b16a448 100644
+--- a/modules/nvault/amxxapi.cpp
++++ b/modules/nvault/amxxapi.cpp
+@@ -46,7 +46,12 @@ static cell nvault_open(AMX *amx, cell *params)
+ 	char *name = MF_GetAmxString(amx, params[1], 0, &len);
+ 	char path[255], file[255];
+ 	MF_BuildPathnameR(path, sizeof(path), "%s/vault", MF_GetLocalInfo("amxx_datadir", "addons/amxmodx/data"));
+-	sprintf(file, "%s/%s.vault", path, name);
++	int path_length = snprintf(file, sizeof(file), "%s/%s.vault", path, name);
++	if (path_length < 0 || static_cast<size_t>(path_length) >= sizeof(file))
++	{
++		MF_LogError(amx, AMX_ERR_NATIVE, "Vault name is too long");
++		return -1;
++	}
+ 	for (size_t i=0; i<g_Vaults.length(); i++)
+ 	{
+ 		if (!g_Vaults[i])
+diff --git a/modules/regex/CRegEx.cpp b/modules/regex/CRegEx.cpp
+index d664538..d9f212b 100644
+--- a/modules/regex/CRegEx.cpp
++++ b/modules/regex/CRegEx.cpp
+@@ -12,7 +12,11 @@
+ //
+ 
+ #include "amxxmodule.h"
++#if defined(TRUENG_METAMOD_SDK)
++#include <pcre.h>
++#else
+ #include "pcre.h"
++#endif
+ #include "CRegEx.h"
+ #include <string.h>
+ #include <ctype.h>
+diff --git a/modules/regex/module.cpp b/modules/regex/module.cpp
+index f1087cd..9c2c345 100644
+--- a/modules/regex/module.cpp
++++ b/modules/regex/module.cpp
+@@ -12,7 +12,11 @@
+ //
+ 
+ #include <string.h>
++#if defined(TRUENG_METAMOD_SDK)
++#include <pcre.h>
++#else
+ #include "pcre.h"
++#endif
+ #include "amxxmodule.h"
+ #include <amtl/am-vector.h>
+ #include <amtl/am-utility.h>
+diff --git a/modules/sockets/sockets.cpp b/modules/sockets/sockets.cpp
+index 16b26b0..5cd80d2 100644
+--- a/modules/sockets/sockets.cpp
++++ b/modules/sockets/sockets.cpp
+@@ -12,6 +12,7 @@
+ //
+ 
+ #include "amxxmodule.h"
++#include <limits.h>
+ #include <amtl/am-string.h>
+ 
+ #ifdef _WIN32
+@@ -47,6 +48,12 @@
+ static char *g_send2_buffer = nullptr;
+ static int g_send2_buffer_length = 0;
+ 
++#if defined(MSG_NOSIGNAL)
++static const int SocketSendFlags = MSG_NOSIGNAL;
++#else
++static const int SocketSendFlags = 0;
++#endif
++
+ 
+ bool setnonblocking(int sockfd)
+ {
+@@ -101,7 +108,7 @@ static cell AMX_NATIVE_CALL socket_open(AMX *amx, cell *params)
+ 		libc_errors = (flags & SOCK_LIBC_ERRORS) != 0;
+ 	}
+ 
+-	if(hostname_length == 0)
++	if(hostname_length == 0 || params[2] < 0 || params[2] > 65535)
+ 	{
+ 		*error = libc_errors ? ERROR_EHOSTUNREACH : SOCK_ERROR_SERVER_UNKNOWN;
+ 		return -1;
+@@ -128,6 +135,7 @@ static cell AMX_NATIVE_CALL socket_open(AMX *amx, cell *params)
+ 
+ 	do
+ 	{
++		connect_status = -1;
+ 		if((sockfd = socket(server->ai_family, server->ai_socktype, server->ai_protocol)) != -1)
+ 		{
+ 			if(nonblocking_socket)
+@@ -142,7 +150,10 @@ static cell AMX_NATIVE_CALL socket_open(AMX *amx, cell *params)
+ 					if(nonblocking_socket && (errno == EINPROGRESS || errno == EWOULDBLOCK))
+ 						connect_inprogress = true;
+ 					else
++					{
+ 						close(sockfd);
++						sockfd = -1;
++					}
+ 				}
+ 				else
+ 				{
+@@ -153,6 +164,8 @@ static cell AMX_NATIVE_CALL socket_open(AMX *amx, cell *params)
+ 			{
+ 				if(*error == 0)
+ 					*error = libc_errors ? errno : SOCK_ERROR_CREATE_SOCKET;
++				close(sockfd);
++				sockfd = -1;
+ 			}
+ 		}
+ 		else
+@@ -161,7 +174,7 @@ static cell AMX_NATIVE_CALL socket_open(AMX *amx, cell *params)
+ 				*error = errno;
+ 		}
+ 
+-	} while((nonblocking_socket && connect_inprogress == false) && connect_status != 0 && (server = server->ai_next) != nullptr);
++	} while(!connect_inprogress && connect_status != 0 && (server = server->ai_next) != nullptr);
+ 	
+ 	freeaddrinfo(server_info);
+ 
+@@ -182,6 +195,11 @@ static cell AMX_NATIVE_CALL socket_recv(AMX *amx, cell *params)
+ {
+ 	int sockfd = params[1];
+ 	int length = params[3];
++	if (length <= 0)
++	{
++		MF_LogError(amx, AMX_ERR_NATIVE, "socket_recv length must be positive");
++		return -1;
++	}
+ 
+ 	char *recv_buffer = new char[length];
+ 
+@@ -228,7 +246,7 @@ static cell AMX_NATIVE_CALL socket_send(AMX *amx, cell *params)
+ 	
+ 	char *data = MF_GetAmxString(amx, params[2], 0, &length);
+ 
+-	return send(sockfd, data, length, 0);
++	return send(sockfd, data, length, SocketSendFlags);
+ }
+ 
+ // native socket_send2(_socket, _data[], _length);
+@@ -236,6 +254,13 @@ static cell AMX_NATIVE_CALL socket_send2(AMX *amx, cell *params)
+ {
+ 	int sockfd = params[1];
+ 	int length = params[3];
++	if (length < 0 || length == INT_MAX)
++	{
++		MF_LogError(amx, AMX_ERR_NATIVE, "Invalid socket_send2 length");
++		return -1;
++	}
++	if (length == 0)
++		return 0;
+ 	
+ 	if(length > g_send2_buffer_length)
+ 	{
+@@ -258,7 +283,7 @@ static cell AMX_NATIVE_CALL socket_send2(AMX *amx, cell *params)
+ 	while(length--)
+ 		*buffer++ = (char)*data++;
+ 
+-	return send(sockfd, g_send2_buffer, params[3], 0);
++	return send(sockfd, g_send2_buffer, params[3], SocketSendFlags);
+ }
+ 
+ // native socket_change(_socket, _timeout = 100000);
+@@ -266,10 +291,12 @@ static cell AMX_NATIVE_CALL socket_change(AMX *amx, cell *params)
+ {
+ 	int sockfd = params[1];
+ 	unsigned int timeout = params[2];
++	if (sockfd < 0 || sockfd >= FD_SETSIZE || params[2] < 0)
++		return 0;
+ 
+ 	struct timeval tv;
+-	tv.tv_sec = 0;
+-	tv.tv_usec = timeout;
++	tv.tv_sec = timeout / 1000000;
++	tv.tv_usec = timeout % 1000000;
+ 
+ 	fd_set readfds;
+ 	FD_ZERO(&readfds);
+@@ -289,10 +316,12 @@ static cell AMX_NATIVE_CALL socket_is_writable(AMX *amx, cell *params)
+ {
+ 	int sockfd = params[1];
+ 	unsigned int timeout = params[2];
++	if (sockfd < 0 || sockfd >= FD_SETSIZE || params[2] < 0)
++		return 0;
+ 
+ 	struct timeval tv;
+-	tv.tv_sec = 0;
+-	tv.tv_usec = timeout;
++	tv.tv_sec = timeout / 1000000;
++	tv.tv_usec = timeout % 1000000;
+ 
+ 	fd_set writefds;
+ 	FD_ZERO(&writefds);
+@@ -345,4 +374,6 @@ void OnAmxxDetach()
+ #endif
+ 
+ 	delete[] g_send2_buffer;
++	g_send2_buffer = nullptr;
++	g_send2_buffer_length = 0;
+ }
+diff --git a/modules/sqlite/handles.cpp b/modules/sqlite/handles.cpp
+index b0dd5df..7875074 100644
+--- a/modules/sqlite/handles.cpp
++++ b/modules/sqlite/handles.cpp
+@@ -100,7 +100,7 @@ void FreeAllHandles(HandleType type)
+ 		q = g_Handles[i];
+ 		if (q && !q->isfree && q->type == type)
+ 		{
+-			FreeHandle((unsigned int)i);
++			FreeHandle(static_cast<unsigned int>(i) + 1);
+ 		}
+ 	}
+ }
+@@ -112,8 +112,10 @@ void FreeHandleTable()
+ 	{
+ 		q = g_Handles[i];
+ 		if (q && !q->isfree)
+-			FreeHandle((unsigned int)i);
++			FreeHandle(static_cast<unsigned int>(i) + 1);
+ 	}
++	for (auto handle : g_Handles)
++		delete handle;
+ 	g_Handles.clear();
+ 	while (!g_FreeHandles.empty())
+ 		g_FreeHandles.pop();
+diff --git a/modules/sqlite/thread/PosixThreads.cpp b/modules/sqlite/thread/PosixThreads.cpp
+index 1e11273..1868f08 100644
+--- a/modules/sqlite/thread/PosixThreads.cpp
++++ b/modules/sqlite/thread/PosixThreads.cpp
+@@ -23,12 +23,12 @@ void PosixThreader::GetPriorityBounds(ThreadPriority &max, ThreadPriority &min)
+ 
+ IMutex *PosixThreader::MakeMutex()
+ {
+-	pthread_mutex_t mutex;
+-
+-	if (pthread_mutex_init(&mutex, NULL) != 0)
++	PosixMutex *pMutex = new PosixMutex();
++	if (!pMutex->IsValid())
++	{
++		delete pMutex;
+ 		return NULL;
+-
+-	PosixMutex *pMutex = new PosixMutex(mutex);
++	}
+ 
+ 	return pMutex;
+ }
+@@ -125,7 +125,8 @@ IEventSignal *PosixThreader::MakeEventSignal()
+ 
+ PosixThreader::PosixMutex::~PosixMutex()
+ {
+-	pthread_mutex_destroy(&m_mutex);
++	if (m_valid)
++		pthread_mutex_destroy(&m_mutex);
+ }
+ 
+ bool PosixThreader::PosixMutex::TryLock()
+diff --git a/modules/sqlite/thread/PosixThreads.h b/modules/sqlite/thread/PosixThreads.h
+index 15ed6f9..74e22fb 100644
+--- a/modules/sqlite/thread/PosixThreads.h
++++ b/modules/sqlite/thread/PosixThreads.h
+@@ -48,9 +48,10 @@ public:
+ 	class PosixMutex : public IMutex
+ 	{
+ 	public:
+-		PosixMutex(pthread_mutex_t m) : m_mutex(m)
++		PosixMutex() : m_valid(pthread_mutex_init(&m_mutex, NULL) == 0)
+ 		{
+ 		};
++		bool IsValid() const { return m_valid; }
+ 		virtual ~PosixMutex();
+ 	public:
+ 		virtual bool TryLock();
+@@ -59,6 +60,7 @@ public:
+ 		virtual void DestroyThis();
+ 	protected:
+ 		pthread_mutex_t m_mutex;
++		bool m_valid;
+ 	};
+ 	class PosixEventSignal : public IEventSignal
+ 	{
+diff --git a/modules/sqlite/threading.cpp b/modules/sqlite/threading.cpp
+index 74a4146..f915e2d 100644
+--- a/modules/sqlite/threading.cpp
++++ b/modules/sqlite/threading.cpp
+@@ -35,19 +35,23 @@ void ShutdownThreading()
+ 		g_pWorker = NULL;
+ 	}
+ 
+-	g_QueueLock->Lock();
+-	while (!g_ThreadQueue.empty())
+-	{
+-		delete g_ThreadQueue.front();
+-		g_ThreadQueue.pop();
+-	}
+-	while (!g_FreeThreads.empty())
++	if (g_QueueLock)
+ 	{
+-		delete g_FreeThreads.front();
+-		g_FreeThreads.pop();
++		g_QueueLock->Lock();
++		while (!g_ThreadQueue.empty())
++		{
++			delete g_ThreadQueue.front();
++			g_ThreadQueue.pop();
++		}
++		while (!g_FreeThreads.empty())
++		{
++			delete g_FreeThreads.front();
++			g_FreeThreads.pop();
++		}
++		g_QueueLock->Unlock();
++		g_QueueLock->DestroyThis();
++		g_QueueLock = NULL;
+ 	}
+-	g_QueueLock->Unlock();
+-	g_QueueLock->DestroyThis();
+ 
+ 	FreeHandleTable();
+ }
+@@ -127,9 +131,9 @@ void MysqlThread::SetCellData(cell data[], ucell len)
+ 		m_data = new cell[len];
+ 		m_maxdatalen = len;
+ 	}
++	m_datalen = len;
+ 	if (len)
+ 	{
+-		m_datalen = len;
+ 		memcpy(m_data, data, len*sizeof(cell));
+ 	}
+ }
+@@ -277,6 +281,10 @@ void MysqlThread::Execute()
+ 	}
+ 	delete [] m_qrInfo.amxinfo.opt_ptr;
+ 	m_qrInfo.amxinfo.opt_ptr = NULL;
++	// The job can be reused from g_FreeThreads. Release this completed
++	// callback now rather than overwrite its forward ID on the next query.
++	MF_UnregisterSPForward(m_fwd);
++	m_fwd = 0;
+ }
+ 
+ /*****************
+@@ -293,6 +301,11 @@ void OnPluginsLoaded()
+ 	if (!g_QueueLock)
+ 	{
+ 		g_QueueLock = g_Threader.MakeMutex();
++		if (!g_QueueLock)
++		{
++			MF_Log("SQLite could not create its worker queue mutex.");
++			return;
++		}
+ 	}
+ 
+ 	g_pWorker = new ThreadWorker(&g_Threader, DEFAULT_THINK_TIME_MS);
+@@ -389,7 +402,7 @@ AtomicResult::~AtomicResult()
+ 		FreeHandle();
+ 	}
+ 
+-	for (size_t i=0; i<=m_AllocSize; i++)
++	for (size_t i=0; i<m_AllocSize; i++)
+ 	{
+ 		delete m_Table[i];
+ 	}
 diff --git a/plugins/adminhelp.sma b/plugins/adminhelp.sma
 index 77e78c3..34181f8 100755
 --- a/plugins/adminhelp.sma
@@ -3109,11 +7919,144 @@ index 759ca13..4b56dc3 100755
  {
  	remove_task(id)
  }
+diff --git a/public/HLTypeConversion.h b/public/HLTypeConversion.h
+index e376462..f255909 100644
+--- a/public/HLTypeConversion.h
++++ b/public/HLTypeConversion.h
+@@ -65,12 +65,16 @@ class HLTypeConversion
+ 
+ 		void init()
+ 		{
++#if defined(__ANDROID__)
++			m_FirstEdict = INDEXENT(0);
++#else
+ 			if (!m_FirstEdict)
+ 			{
+ 				m_FirstEdict = INDEXENT(0);
+ 
+ 				search_pev();
+ 			}
++#endif
+ 		}
+ 
+ 	public: // Edict -> Index
+@@ -82,7 +86,11 @@ class HLTypeConversion
+ 				return -1;
+ 			}
+ 
++#if defined(__ANDROID__)
++			return ENTINDEX(pEdict);
++#else
+ 			return static_cast<int>(pEdict - m_FirstEdict);
++#endif
+ 		}
+ 
+ 	public: // Entvars -> Edict/Index
+@@ -112,17 +120,25 @@ class HLTypeConversion
+ 
+ 		edict_t* id_to_edict(int index)
+ 		{
+-			if (index < 0 || index >= gpGlobals->maxEntities)
++			if (!gpGlobals || index < 0 || index >= gpGlobals->maxEntities)
+ 			{
+ 				return nullptr;
+ 			}
+ 
+ 			if (!index)
+ 			{
++#if defined(__ANDROID__)
++				return INDEXENT(0);
++#else
+ 				return m_FirstEdict;
++#endif
+ 			}
+ 
++#if defined(__ANDROID__)
++			auto pEdict = INDEXENT(index);
++#else
+ 			auto pEdict = static_cast<edict_t*>(m_FirstEdict + index);
++#endif
+ 
+ 			if (pEdict && (pEdict->free || (index > gpGlobals->maxClients && !pEdict->pvPrivateData)))
+ 			{
+@@ -147,12 +163,21 @@ class HLTypeConversion
+ 				return nullptr;
+ 			}
+ 
++#if defined(__ANDROID__)
++			auto entity = find_cbase(cbase);
++			return entity ? VARS(entity) : nullptr;
++#else
+ 			return get_pdata<entvars_t*>(cbase, m_PevOffset);
++#endif
+ 		}
+ 
+ 		edict_t* cbase_to_edict(void *cbase)
+ 		{
++#if defined(__ANDROID__)
++			return find_cbase(cbase);
++#else
+ 			return entvar_to_edict(cbase_to_entvar(cbase));
++#endif
+ 		}
+ 
+ 		int cbase_to_id(void *cbase)
+@@ -164,11 +189,32 @@ class HLTypeConversion
+ 
+ 		size_t get_pev()
+ 		{
++#if defined(__ANDROID__)
++			// Android does not expose a guessed CBaseEntity object offset.
++			return static_cast<size_t>(-1);
++#else
+ 			return m_PevOffset;
++#endif
+ 		}
+ 
+ 	private:
+ 
++#if defined(__ANDROID__)
++		edict_t *find_cbase(const void *cbase)
++		{
++			if (!cbase || !gpGlobals)
++				return nullptr;
++			// The engine owns edicts and the GameDLL owns its C++ object layout.
++			// Match the public private-data pointer without probing that object.
++			for (int index = 0; index < gpGlobals->maxEntities; ++index)
++			{
++				edict_t *entity = INDEXENT(index);
++				if (entity && !entity->free && entity->pvPrivateData == cbase)
++					return entity;
++			}
++			return nullptr;
++		}
++#else
+ 		void search_pev()
+ 		{
+ 			auto pev = VARS(m_FirstEdict);
+@@ -185,6 +231,7 @@ class HLTypeConversion
+ 
+ 			m_PevOffset = 0; // This should not happen.
+ 		}
++#endif
+ 
+ 	private:
+ 
 diff --git a/public/engine_strucs.h b/public/engine_strucs.h
-index 474ed50..36d9ef4 100644
+index 474ed50..de0a086 100644
 --- a/public/engine_strucs.h
 +++ b/public/engine_strucs.h
-@@ -69,11 +69,13 @@
+@@ -17,7 +17,9 @@
+ #include <usercmd.h>
+ 
+ #define MAX_CLIENTS            32
++#ifndef MAX_EDICTS
+ #define MAX_EDICTS             900
++#endif
+ #define MAX_NAME               32
+ #define MAX_LIGHTSTYLES        64
+ #define MAX_PACKET_ENTITIES    256
+@@ -69,11 +71,13 @@
  #define NET_MAX_PAYLOAD_HL25   		5990
  #define NET_MAX_PAYLOAD_SVENGINE 	65487
  
@@ -3127,7 +8070,7 @@ index 474ed50..36d9ef4 100644
  
  typedef enum netsrc_s
  {
-@@ -793,6 +795,7 @@ typedef struct client_s_svengine
+@@ -793,6 +797,7 @@ typedef struct client_s_svengine
  
  using cvar_callback_t = void (*)(const char *pszNewValue);
  
@@ -3135,7 +8078,7 @@ index 474ed50..36d9ef4 100644
  struct cvar_listener_t
  {
  	cvar_listener_t(const char *var_name, cvar_callback_t handler) :
-@@ -801,7 +804,7 @@ struct cvar_listener_t
+@@ -801,7 +806,7 @@ struct cvar_listener_t
  	cvar_callback_t func;
  	const char      *name;
  };
@@ -3289,3 +8232,246 @@ index da15bce..ac1f052 100644
 -}
 \ No newline at end of file
 +}
+diff --git a/public/resdk/cstrike/API/CSPlayer.h b/public/resdk/cstrike/API/CSPlayer.h
+index 46a88fe..8916a5e 100644
+--- a/public/resdk/cstrike/API/CSPlayer.h
++++ b/public/resdk/cstrike/API/CSPlayer.h
+@@ -28,6 +28,8 @@
+ 
+ #pragma once
+ 
++class CBasePlayer;
++
+ #include "CSPlayerItem.h"
+ #include "CSPlayerWeapon.h"
+ 
+diff --git a/public/resdk/cstrike/regamedll_const.h b/public/resdk/cstrike/regamedll_const.h
+index 0a6bd78..e5e3514 100644
+--- a/public/resdk/cstrike/regamedll_const.h
++++ b/public/resdk/cstrike/regamedll_const.h
+@@ -27,6 +27,8 @@
+ */
+ #pragma once
+ 
++class CBaseEntity;
++
+ // custom enum
+ enum ArmorType
+ {
+@@ -737,4 +739,6 @@ struct WeaponSlotInfo
+ 	const char *weaponName;
+ };
+ 
+-enum hash_types_e { CLASSNAME };
+\ No newline at end of file
++#if !defined(TRUENG_METAMOD_SDK)
++enum hash_types_e { CLASSNAME };
++#endif
+diff --git a/public/sdk/amxxmodule.cpp b/public/sdk/amxxmodule.cpp
+index 1be7b24..9ac9735 100644
+--- a/public/sdk/amxxmodule.cpp
++++ b/public/sdk/amxxmodule.cpp
+@@ -2220,7 +2220,11 @@ static META_FUNCTIONS g_MetaFunctions_Table =
+ 	GetEngineFunctions_Post
+ };
+ 
++#if defined(TRUENG_METAMOD_SDK)
++C_DLLEXPORT int Meta_Query(char *ifvers, plugin_info_t **pPlugInfo, mutil_funcs_t *pMetaUtilFuncs)
++#else
+ C_DLLEXPORT int Meta_Query(const char *ifvers, plugin_info_t **pPlugInfo, mutil_funcs_t *pMetaUtilFuncs)
++#endif
+ {
+ 	if ((int) CVAR_GET_FLOAT("developer") != 0)
+ 		UTIL_LogPrintf("[%s] dev: called: Meta_Query; version=%s, ours=%s\n", 
+@@ -2428,6 +2432,14 @@ PFN_REGISTERFUNCTIONEX		g_fn_RegisterFunctionEx;
+ PFN_MESSAGE_BLOCK			g_fn_MessageBlock;
+ PFN_GET_CONFIG_MANAGER		g_fn_GetConfigManager;
+ 
++#if defined(TRUENG_METAMOD_SDK)
++PFN_CREATE_NATIVE_HANDLE g_fn_CreateNativeHandle;
++PFN_GET_NATIVE_HANDLE g_fn_GetNativeHandle;
++PFN_RELEASE_NATIVE_HANDLE g_fn_ReleaseNativeHandle;
++PFN_RELEASE_NATIVE_HANDLE_LIFETIME g_fn_ReleaseNativeHandleLifetime;
++PFN_RESOLVE_LEGACY_FIELD g_fn_ResolveLegacyField;
++#endif
++
+ // *** Exports ***
+ C_DLLEXPORT int AMXX_Query(int *interfaceVersion, amxx_module_info_s *moduleInfo)
+ {
+@@ -2487,6 +2499,13 @@ C_DLLEXPORT int AMXX_Attach(PFN_REQ_FNPTR reqFnptrFunc)
+ 	REQFUNC("RegisterFunction", g_fn_RegisterFunction, PFN_REGISTERFUNCTION);
+ 	REQFUNC("RegisterFunctionEx", g_fn_RegisterFunctionEx, PFN_REGISTERFUNCTIONEX);
+ 	REQFUNC("GetConfigManager", g_fn_GetConfigManager, PFN_GET_CONFIG_MANAGER);
++#if defined(TRUENG_METAMOD_SDK)
++	REQFUNC("CreateNativeHandle", g_fn_CreateNativeHandle, PFN_CREATE_NATIVE_HANDLE);
++	REQFUNC("GetNativeHandle", g_fn_GetNativeHandle, PFN_GET_NATIVE_HANDLE);
++	REQFUNC("ReleaseNativeHandle", g_fn_ReleaseNativeHandle, PFN_RELEASE_NATIVE_HANDLE);
++	REQFUNC("ReleaseNativeHandleLifetime", g_fn_ReleaseNativeHandleLifetime, PFN_RELEASE_NATIVE_HANDLE_LIFETIME);
++	REQFUNC("ResolveLegacyField", g_fn_ResolveLegacyField, PFN_RESOLVE_LEGACY_FIELD);
++#endif
+ 
+ 	// Amx scripts
+ 	REQFUNC("GetAmxScript", g_fn_GetAmxScript, PFN_GET_AMXSCRIPT);
+@@ -2913,6 +2932,17 @@ void operator delete[](void * ptr) {
+ 	if(ptr)
+ 		free(ptr);
+ }
++#if __cplusplus >= 201402L
++// C++14 and newer may select sized delete. It must use the same allocator
++// as the SDK's calloc-backed new, including calls made by the C++ library.
++void operator delete(void *ptr, size_t) noexcept {
++	free(ptr);
++}
++
++void operator delete[](void *ptr, size_t) noexcept {
++	free(ptr);
++}
++#endif
+ #endif
+ 
+ #endif //MEMORY_TEST
+@@ -2950,7 +2980,11 @@ void operator delete[](void * ptr) {
+ 
+ #include <extdll.h>
+ #include "sdk_util.h"
++#if defined(__ANDROID__)
++#include "HLTypeConversion.h"
++#else
+ #include <cbase.h>
++#endif
+ 
+ #include <string.h>			// for strncpy(), etc
+ 
+@@ -2993,7 +3027,15 @@ void UTIL_HudMessage(CBaseEntity *pEntity, const hudtextparms_t &textparms,
+ 	if ( !pEntity )
+ 		return;
+ 
++#if defined(__ANDROID__)
++	HLTypeConversion conversion;
++	edict_t *entity = conversion.cbase_to_edict(pEntity);
++	if (!entity)
++		return;
++	MESSAGE_BEGIN( MSG_ONE, SVC_TEMPENTITY, NULL, entity );
++#else
+ 	MESSAGE_BEGIN( MSG_ONE, SVC_TEMPENTITY, NULL, ENT(pEntity->pev) );
++#endif
+ 		WRITE_BYTE( TE_TEXTMESSAGE );
+ 		WRITE_BYTE( textparms.channel & 0xFF );
+ 
+diff --git a/public/sdk/amxxmodule.h b/public/sdk/amxxmodule.h
+index ea635af..e220935 100644
+--- a/public/sdk/amxxmodule.h
++++ b/public/sdk/amxxmodule.h
+@@ -26,6 +26,14 @@
+ #include <extdll.h>
+ #include <meta_api.h>
+ #include "osdep.h"
++class CBaseEntity;
++#if defined(TRUENG_METAMOD_SDK)
++typedef long AMXX_PRIVATE_DATA_SIZE;
++typedef void *AMXX_ENGINE_FUNCTION;
++#else
++typedef int32 AMXX_PRIVATE_DATA_SIZE;
++typedef uint32 AMXX_ENGINE_FUNCTION;
++#endif
+ #endif // #ifdef USE_METAMOD
+ 
+ // DLL Export
+@@ -377,6 +385,11 @@ typedef struct tagAMX {
+   /* support variables for the JIT */
+   int reloc_size      PACKED; /* required temporary buffer for relocations */
+   long code_size      PACKED; /* estimated memory footprint of the native code */
++#if AMX_PORTABLE_C
++  /* Match the core runtime layout; Pawn's on-disk format remains unchanged. */
++  AMX_NATIVE *native_bindings PACKED;
++  int native_binding_count PACKED;
++#endif
+ } PACKED AMX;
+ 
+ enum {
+@@ -1100,7 +1113,7 @@ void FN_EngineFprintf(void *pfile, char *szFmt, ...);
+ #endif // FN_EngineFprintf
+ 
+ #ifdef FN_PvAllocEntPrivateData
+-void *FN_PvAllocEntPrivateData(edict_t *pEdict, int32 cb);
++void *FN_PvAllocEntPrivateData(edict_t *pEdict, AMXX_PRIVATE_DATA_SIZE cb);
+ #endif // FN_PvAllocEntPrivateData
+ 
+ #ifdef FN_PvEntPrivateData
+@@ -1160,11 +1173,11 @@ void FN_GetBonePosition(const edict_t *pEdict, int iBone, float *rgflOrigin, flo
+ #endif // FN_GetBonePosition
+ 
+ #ifdef FN_FunctionFromName
+-uint32 FN_FunctionFromName(const char *pName);
++AMXX_ENGINE_FUNCTION FN_FunctionFromName(const char *pName);
+ #endif // FN_FunctionFromName
+ 
+ #ifdef FN_NameForFunction
+-const char *FN_NameForFunction(uint32);
++const char *FN_NameForFunction(AMXX_ENGINE_FUNCTION);
+ #endif // FN_NameForFunction
+ 
+ #ifdef FN_ClientPrintf
+@@ -1681,7 +1694,7 @@ void FN_EngineFprintf_Post(void *pfile, char *szFmt, ...);
+ #endif // FN_EngineFprintf_Post
+ 
+ #ifdef FN_PvAllocEntPrivateData_Post
+-void *FN_PvAllocEntPrivateData_Post(edict_t *pEdict, int32 cb);
++void *FN_PvAllocEntPrivateData_Post(edict_t *pEdict, AMXX_PRIVATE_DATA_SIZE cb);
+ #endif // FN_PvAllocEntPrivateData_Post
+ 
+ #ifdef FN_PvEntPrivateData_Post
+@@ -1741,11 +1754,11 @@ void FN_GetBonePosition_Post(const edict_t *pEdict, int iBone, float *rgflOrigin
+ #endif // FN_GetBonePosition_Post
+ 
+ #ifdef FN_FunctionFromName_Post
+-uint32 FN_FunctionFromName_Post(const char *pName);
++AMXX_ENGINE_FUNCTION FN_FunctionFromName_Post(const char *pName);
+ #endif // FN_FunctionFromName_Post
+ 
+ #ifdef FN_NameForFunction_Post
+-const char *FN_NameForFunction_Post(uint32);
++const char *FN_NameForFunction_Post(AMXX_ENGINE_FUNCTION);
+ #endif // FN_NameForFunction_Post
+ 
+ #ifdef FN_ClientPrintf_Post
+@@ -2223,6 +2236,39 @@ typedef void *			(*PFN_REGISTERFUNCTIONEX)		(void * /*pfn*/, const char * /*desc
+ typedef void			(*PFN_MESSAGE_BLOCK)			(int /* mode */, int /* message */, int * /* opt */);
+ typedef IGameConfigManager* (*PFN_GET_CONFIG_MANAGER)   ();
+ 
++#if defined(TRUENG_METAMOD_SDK)
++enum AmxxNativeHandleKind
++{
++	AMXX_HANDLE_TRACE_RESULT = 6,
++	AMXX_HANDLE_KEY_VALUE = 7,
++	AMXX_HANDLE_CLIENT_DATA = 8,
++	AMXX_HANDLE_ENTITY_STATE = 9,
++	AMXX_HANDLE_USER_CMD = 10,
++	AMXX_HANDLE_INFO_BUFFER = 11,
++	AMXX_HANDLE_VISIBILITY_SET = 12,
++	AMXX_HANDLE_HAM_HOOK = 13,
++	AMXX_HANDLE_NATIVE_POINTER = 14,
++	AMXX_HANDLE_HAM_ITEMINFO = 15,
++	AMXX_HANDLE_MEMBER_FUNCTION = 16,
++};
++typedef cell (*PFN_CREATE_NATIVE_HANDLE)(void *, int, AMX *, void (*)(void *), const void *);
++typedef void *(*PFN_GET_NATIVE_HANDLE)(cell, int, AMX *);
++typedef int (*PFN_RELEASE_NATIVE_HANDLE)(cell, int, AMX *);
++typedef void (*PFN_RELEASE_NATIVE_HANDLE_LIFETIME)(const void *);
++struct edict_s;
++typedef int (*PFN_RESOLVE_LEGACY_FIELD)(edict_s *, int, int, int *);
++extern PFN_CREATE_NATIVE_HANDLE g_fn_CreateNativeHandle;
++extern PFN_GET_NATIVE_HANDLE g_fn_GetNativeHandle;
++extern PFN_RELEASE_NATIVE_HANDLE g_fn_ReleaseNativeHandle;
++extern PFN_RELEASE_NATIVE_HANDLE_LIFETIME g_fn_ReleaseNativeHandleLifetime;
++extern PFN_RESOLVE_LEGACY_FIELD g_fn_ResolveLegacyField;
++#define MF_CreateNativeHandle g_fn_CreateNativeHandle
++#define MF_GetNativeHandle g_fn_GetNativeHandle
++#define MF_ReleaseNativeHandle g_fn_ReleaseNativeHandle
++#define MF_ReleaseNativeHandleLifetime g_fn_ReleaseNativeHandleLifetime
++#define MF_ResolveLegacyField g_fn_ResolveLegacyField
++#endif
++
+ extern PFN_ADD_NATIVES				g_fn_AddNatives;
+ extern PFN_ADD_NEW_NATIVES			g_fn_AddNewNatives;
+ extern PFN_BUILD_PATHNAME			g_fn_BuildPathname;

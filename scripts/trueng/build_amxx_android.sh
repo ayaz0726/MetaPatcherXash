@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build the pinned AMXX 1.10.0.5488 Android core with its portable cell32 VM.
+# Build the pinned AMXX 1.10.0.5488 cell32 core and source-built Android modules.
 set -euo pipefail
 
 TRUENG_ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)
@@ -7,6 +7,7 @@ TRUENG_AMXX_ROOT="$TRUENG_ROOT/native/amxmodx"
 TRUENG_XASH_ROOT="$TRUENG_ROOT/native/xash3d"
 TRUENG_AMXX_COMMIT=844eebd471635c197f5f4fffb71c2ea0628310fd
 TRUENG_AMTL_COMMIT=bee3fc51a95a6aab4143779316353ed64531fbf3
+TRUENG_PCRE_COMMIT=c52be808155d837c54fd1bfde3d2b21e4d8900f7
 TRUENG_NDK="${TRUENG_ANDROID_NDK:-$TRUENG_XASH_ROOT/sdk/ndk/29.0.14206865}"
 TRUENG_CMAKE="${TRUENG_CMAKE:-cmake}"
 TRUENG_BUILD_ROOT="${TRUENG_AMXX_BUILD_ROOT:-$TRUENG_ROOT/.trueng-build/amxx}"
@@ -24,6 +25,11 @@ fi
 if [[ "$(git -C "$TRUENG_AMXX_ROOT" rev-parse HEAD)" != "$TRUENG_AMXX_COMMIT" ]] || \
    [[ "$(git -C "$TRUENG_AMXX_ROOT/public/amtl" rev-parse HEAD)" != "$TRUENG_AMTL_COMMIT" ]]; then
     printf 'AMXX or AMTL checkout differs from the reviewed 1.10.0.5488 source pins.\n' >&2
+    exit 1
+fi
+if [[ ! -f "$TRUENG_ROOT/native/pcre1/CMakeLists.txt" ]] || \
+   [[ "$(git -C "$TRUENG_ROOT/native/pcre1" rev-parse HEAD)" != "$TRUENG_PCRE_COMMIT" ]]; then
+    printf 'Initialize the pinned PCRE 8.45 dependency: git submodule update --init native/pcre1\n' >&2
     exit 1
 fi
 
@@ -58,14 +64,36 @@ for TRUENG_ABI in "${TRUENG_BUILD_ABIS[@]}"; do
         "-DANDROID_ABI=$TRUENG_ABI" \
         -DANDROID_PLATFORM=android-21 \
         -DANDROID_STL=c++_static
-    "$TRUENG_CMAKE" --build "$TRUENG_ABI_BUILD" --target amxmodx --parallel "$TRUENG_JOBS"
-    TRUENG_LIBRARY="$TRUENG_ABI_BUILD/libamxmodx_android_$TRUENG_LIB_ARCH.so"
-    if [[ ! -s "$TRUENG_LIBRARY" ]]; then
-        printf 'AMXX did not produce its expected Android library: %s\n' "$TRUENG_LIBRARY" >&2
+    "$TRUENG_CMAKE" --build "$TRUENG_ABI_BUILD" --target trueng_amxx_all --parallel "$TRUENG_JOBS"
+    TRUENG_MANIFEST="$TRUENG_ABI_BUILD/trueng-amxx-libraries-Release.txt"
+    if [[ ! -s "$TRUENG_MANIFEST" ]]; then
+        printf 'AMXX did not produce its library manifest: %s\n' "$TRUENG_MANIFEST" >&2
         exit 1
     fi
     TRUENG_JNI_DIR="$TRUENG_XASH_ROOT/android/app/src/main/jniLibs/$TRUENG_ABI"
     mkdir -p -- "$TRUENG_JNI_DIR"
-    install -m 755 -- "$TRUENG_LIBRARY" "$TRUENG_JNI_DIR/"
-    printf 'Staged AMXX 1.10.0.5488 cell32 interpreter for %s\n' "$TRUENG_ABI"
+    # This suffix is reserved for the generated AMXX module outputs. Avoid
+    # retaining a removed module when rebuilding an existing local checkout.
+    for TRUENG_OLD_MODULE in "$TRUENG_JNI_DIR"/lib*_amxx_android_"$TRUENG_LIB_ARCH".so; do
+        [[ ! -e "$TRUENG_OLD_MODULE" ]] || rm -- "$TRUENG_OLD_MODULE"
+    done
+    TRUENG_MODULE_COUNT=0
+    while IFS='|' read -r TRUENG_NAME TRUENG_LIBRARY TRUENG_LIBRARY_NAME TRUENG_LIBRARY_CLASS; do
+        [[ -n "$TRUENG_NAME" ]] || continue
+        if [[ "$TRUENG_NAME" == core ]]; then
+            TRUENG_EXPECTED="libamxmodx_android_$TRUENG_LIB_ARCH.so"
+        elif [[ "$TRUENG_NAME" =~ ^[a-z][a-z0-9_]*$ ]]; then
+            TRUENG_EXPECTED="lib${TRUENG_NAME}_amxx_android_$TRUENG_LIB_ARCH.so"
+            TRUENG_MODULE_COUNT=$((TRUENG_MODULE_COUNT + 1))
+        else
+            printf 'Invalid module name in native manifest: %s\n' "$TRUENG_NAME" >&2
+            exit 1
+        fi
+        if [[ ! -s "$TRUENG_LIBRARY" || "${TRUENG_LIBRARY##*/}" != "$TRUENG_EXPECTED" ]]; then
+            printf 'AMXX library is missing or has an unexpected ABI name: %s\n' "$TRUENG_LIBRARY" >&2
+            exit 1
+        fi
+        install -m 755 -- "$TRUENG_LIBRARY" "$TRUENG_JNI_DIR/"
+    done < "$TRUENG_MANIFEST"
+    printf 'Staged AMXX 1.10.0.5488 cell32 core and %s modules for %s\n' "$TRUENG_MODULE_COUNT" "$TRUENG_ABI"
 done

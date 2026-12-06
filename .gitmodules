@@ -10,3 +10,6 @@
 [submodule "native/amxmodx"]
 	path = native/amxmodx
 	url = https://github.com/alliedmodders/amxmodx
+[submodule "native/pcre1"]
+	path = native/pcre1
+	url = https://github.com/PCRE2Project/pcre1

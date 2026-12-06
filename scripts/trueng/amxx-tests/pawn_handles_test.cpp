@@ -88,8 +88,15 @@ int main()
 
 	// Borrowed references are invalidated with their containing object's lifetime.
 	int container;
+	cell borrowedTrace = g_PawnHandles.Create(&cvar, PawnHandleKind::TraceResult, nullptr, nullptr, &container);
+	assert(g_PawnHandles.FindAccessible(borrowedTrace, PawnHandleKind::TraceResult, &firstOwner) == &cvar);
+	assert(g_PawnHandles.FindAccessible(borrowedTrace, PawnHandleKind::TraceResult, &secondOwner) == &cvar);
+	assert(!g_PawnHandles.FindAccessible(borrowedTrace, PawnHandleKind::KeyValue, &firstOwner));
+	assert(!g_PawnHandles.Remove(borrowedTrace, PawnHandleKind::TraceResult, &firstOwner));
+	assert(!g_PawnHandles.FindAccessible(otherFile, PawnHandleKind::File, &firstOwner));
 	cell reference = g_PawnHandles.FindOrCreate(&cvar, PawnHandleKind::ArrayString, nullptr, &container);
 	g_PawnHandles.RemoveLifetime(&container);
+	assert(!g_PawnHandles.FindAccessible(borrowedTrace, PawnHandleKind::TraceResult, &firstOwner));
 	assert(!g_PawnHandles.Find(reference, PawnHandleKind::ArrayString));
 	assert(g_PawnHandles.Find(cvarHandle, PawnHandleKind::Cvar));
 	g_PawnHandles.RemovePointer(&cvar, PawnHandleKind::Cvar);

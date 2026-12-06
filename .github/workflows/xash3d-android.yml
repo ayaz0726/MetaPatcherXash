@@ -12,7 +12,7 @@ permissions:
 
 jobs:
   build-xash3d:
-    name: Build Trueng Xash3D and AMXX 5488 test APK
+    name: Build Trueng Xash3D and AMXX 5488 APK
     runs-on: ubuntu-latest
     timeout-minutes: 120
 
@@ -31,10 +31,11 @@ jobs:
       - name: Apply the bundled game launcher changes
         run: python3 scripts/trueng/prepare_engine.py
 
-      - name: Build the 5488 Pawn compiler and test plugins
+      - name: Build the 5488 Pawn compiler and standard plugins
         run: |
           git -C native/amxmodx apply "$GITHUB_WORKSPACE/scripts/trueng/amxx-android.patch"
           git -C native/amxmodx/public/amtl apply "$GITHUB_WORKSPACE/scripts/trueng/amtl-android.patch"
+          git -C native/metamod apply "$GITHUB_WORKSPACE/scripts/trueng/metamod-android.patch"
           bash scripts/trueng/build_amxx_compiler.sh
           python3 scripts/trueng/prepare_amxx_assets.py
 
@@ -45,6 +46,13 @@ jobs:
         run: |
           python3 scripts/trueng/verify_amxx_vm.py --sanitize
           bash scripts/trueng/test_pawn_handles.sh
+          bash scripts/trueng/test_ham_thunks.sh
+
+      - name: Exercise standard native modules and SDK layout
+        run: python3 scripts/trueng/verify_amxx_modules.py
+
+      - name: Verify plugin imports and persistent configuration
+        run: bash scripts/trueng/test_amxx_installer.sh
 
       - name: Install Xash3D Android dependencies
         working-directory: native/xash3d

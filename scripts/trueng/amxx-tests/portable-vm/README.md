@@ -19,7 +19,7 @@ the ordinary compiler image. A native 64-bit executable then runs both image
 sets. It requires both the VM image and native callbacks to reside above 4 GiB,
 so passing cannot depend on allocating host pointers below the 32-bit boundary.
 
-Each configuration performs 264 checks, including:
+Each configuration performs 272 checks, including:
 
 - Compiler-provided `cellbits`, `cellmax`, and `cellmin` retain their 32-bit
   values on a 64-bit host.
@@ -33,8 +33,19 @@ Each configuration performs 264 checks, including:
   `amxx_DynaCallback` across separate provider/consumer AMXs: numbers, copied
   strings, by-reference cells, arrays, recursive calls, and all 16 parameters
   during a nested dynamic call.
-- Explicit errors for style-1 registration, `param_convert`, and stale dynamic
-  bindings after the registry is cleared.
+- Style-1 dynamic natives receive by-value cells, including signed cell limits
+  and Float arguments/results, with zero or 16 arguments and recursive calls
+  that alternate between styles 0 and 1.
+- Explicit errors for invalid style numbers, unsupported `param_convert`, and
+  stale dynamic bindings after the registry is cleared. A rejected style-1
+  reference call does not poison later by-value calls.
+
+Style 1 does not support strings, arrays, or by-reference parameters across
+AMX instances. The original `param_convert` encodes a difference between two
+host data addresses in one Pawn cell; that cannot represent general 64-bit
+address spaces. Such references should use the style-0 copy and reference
+APIs. The portable implementation reports an error for `param_convert` rather
+than silently passing an unconverted address to the provider.
 
 `native_dependencies.h/.cpp`, `amxmodx.h`, and `CPlugin.h` isolate only services
 that normally come from the game process. They supply plugin identity lookups,

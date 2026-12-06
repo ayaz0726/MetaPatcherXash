@@ -274,11 +274,13 @@ static void test_dynamic_natives(const std::vector<unsigned char>& provider_imag
     g_plugins.add(&provider.amx, 0);
     g_plugins.add(&consumer.amx, 1);
     amx_Register(&provider.amx, g_NativeNatives, -1);
+    amx_Register(&provider.amx, float_Natives, -1);
+    amx_Register(&consumer.amx, float_Natives, -1);
     // Match the real load_amxscript preinitialization window: the provider's
     // own dynamic import is not bound until plugin_natives registers it.
     provider.amx.flags |= AMX_FLAG_PRENIT;
-    require(run(&provider.amx, "plugin_natives") == 6,
-            "actual register_native creates six style-0 registrations");
+    require(run(&provider.amx, "plugin_natives") == 12,
+            "actual register_native creates six style-0 and six style-1 registrations");
     provider.amx.flags &= ~AMX_FLAG_PRENIT;
 
     AMX_NATIVE_INFO *registered = BuildNativeTable();
@@ -292,12 +294,18 @@ static void test_dynamic_natives(const std::vector<unsigned char>& provider_imag
     delete [] registered;
     require(run(&consumer.amx, "dynamic_calls") == 42,
             "actual style-0 dispatcher handles strings, refs, arrays, recursion and 16 arguments");
+    require(run(&consumer.amx, "style1_values") == 42,
+            "actual style-1 dispatcher handles scalar limits, float return, mixed-style recursion, 16 and zero arguments");
 
     cell result = 0;
-    require(amx_Exec(&provider.amx, &result, public_index(&provider.amx, "reject_style1")) == AMX_ERR_NATIVE,
-            "actual registration explicitly rejects style 1");
-    require(test_native_error.find("style 0") != std::string::npos,
-            "style-1 rejection gives an actionable diagnostic");
+    require(amx_Exec(&provider.amx, &result, public_index(&provider.amx, "reject_unknown_style")) == AMX_ERR_NATIVE,
+            "actual registration rejects undefined style values");
+    require(test_native_error.find("0 or 1") != std::string::npos,
+            "invalid-style rejection identifies accepted values");
+    require(amx_Exec(&consumer.amx, &result, public_index(&consumer.amx, "style1_reference_rejected")) == AMX_ERR_NATIVE,
+            "style-1 param_convert fails before dereferencing a foreign AMX address");
+    require(run(&consumer.amx, "style1_values") == 42,
+            "style-1 calls still work after a rejected reference call");
     require(amx_Exec(&provider.amx, &result, public_index(&provider.amx, "reject_convert")) == AMX_ERR_NATIVE,
             "actual param_convert explicitly fails");
     require(test_native_error.find("param_convert") != std::string::npos,
@@ -333,7 +341,7 @@ int main(int argc, char **argv)
         test_vm(original, true);
         test_rejection_and_bindings(original);
         test_dynamic_natives(read_image(argv[2]), read_image(argv[3]));
-        std::printf("PASS: %d checks; host64, Pawn32, optimizer off/on, actual style-0 dispatcher.\n", checks);
+        std::printf("PASS: %d checks; host64, Pawn32, optimizer off/on, actual style-0/style-1 dispatcher.\n", checks);
         return 0;
     } catch (const std::exception& error) {
         std::fprintf(stderr, "FAIL: %s\n", error.what());

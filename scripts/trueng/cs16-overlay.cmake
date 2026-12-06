@@ -25,7 +25,16 @@ function(trueng_finalize_cs16)
     # AMXX menus need two player fields. Compile their access inside the real
     # GameDLL instead of interpreting desktop private-data offsets in AMXX.
     target_sources(regamedll PRIVATE
-        "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/cs16/trueng_menu_bridge.cpp")
+        "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/cs16/trueng_menu_bridge.cpp"
+        "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/cs16/trueng_ham_bridge.cpp"
+        "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/cs16/trueng_game_fields.cpp")
+    # Read real private members for the versioned metadata API. This only
+    # disables C++ access checks in this one translation unit; its class
+    # declarations and their native layouts remain the GameDLL's own.
+    set_source_files_properties(
+        "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/cs16/trueng_game_fields.cpp"
+        TARGET_DIRECTORY regamedll
+        PROPERTIES COMPILE_OPTIONS "-fno-access-control")
 
     # Read actual CMake output paths instead of guessing subproject layouts.
     file(GENERATE

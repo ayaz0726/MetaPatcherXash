@@ -65,7 +65,7 @@ set(AMXX_CORE_SOURCES
     CFlagManager.cpp datastructs.cpp trie_natives.cpp CDataPack.cpp datapacks.cpp
     stackstructs.cpp CTextParsers.cpp textparse.cpp CvarManager.cpp cvars.cpp
     CLibrarySys.cpp CGameConfigs.cpp gameconfigs.cpp CoreConfig.cpp sm_crc32.cpp PawnHandles.cpp
-    GameMenuBridge.cpp)
+    GameMenuBridge.cpp FieldBridge.cpp TruengEngineBridge.cpp AmxxRuntimeStatus.cpp)
 list(TRANSFORM AMXX_CORE_SOURCES PREPEND "${TRUENG_AMXX_ROOT}/amxmodx/")
 list(APPEND AMXX_CORE_SOURCES
     "${TRUENG_AMXX_ROOT}/public/memtools/MemoryUtils.cpp"
@@ -91,6 +91,7 @@ target_include_directories(amxmodx PRIVATE
     "${TRUENG_AMXX_ROOT}/public/amtl/amtl" "${TRUENG_AMXX_ROOT}/public/memtools"
     "${TRUENG_AMXX_ROOT}/third_party" "${TRUENG_AMXX_ROOT}/third_party/hashing"
     "${TRUENG_AMXX_ROOT}/third_party/zlib" "${TRUENG_AMXX_ROOT}/third_party/utf8rewind"
+    "${TRUENG_ROOT}/native/xash3d/public"
     "${TRUENG_METAMOD_ROOT}/src" "${TRUENG_METAMOD_ROOT}/include/common"
     "${TRUENG_METAMOD_ROOT}/include/dlls" "${TRUENG_METAMOD_ROOT}/include/engine"
     "${TRUENG_METAMOD_ROOT}/include/game_shared" "${TRUENG_METAMOD_ROOT}/include/public"
@@ -106,3 +107,5 @@ target_compile_options(amxmodx PRIVATE -fno-strict-aliasing -fvisibility=hidden
     -Wno-register -Wno-deprecated-register -Wno-invalid-offsetof -Wno-write-strings)
 target_link_options(amxmodx PRIVATE -Wl,--no-undefined)
 target_link_libraries(amxmodx PRIVATE z dl m)
+
+include("${CMAKE_CURRENT_LIST_DIR}/modules.cmake")
