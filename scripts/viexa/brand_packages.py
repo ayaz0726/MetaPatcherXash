@@ -25,6 +25,10 @@ if sys.argv[1] == "engine":
     replace_exact(root/"build.gradle.kts",
                   'applicationId = "su.xash.engine"',
                   'applicationId = "com.viexa.xash3d"')
+    # Viexa test builds must not try to self-update with stock FWGS APKs.
+    replace_exact(root/"build.gradle.kts",
+                  'buildConfigField("boolean", "ENABLE_AUTO_UPDATE", "true")',
+                  'buildConfigField("boolean", "ENABLE_AUTO_UPDATE", "false")')
     game = root/"src/main/java/su/xash/engine/model/Game.kt"
     replace_exact(game, '"su.xash.cs16client.test"', '"com.viexa.cs16client.test"')
     replace_exact(game, '"su.xash.cs16client"', '"com.viexa.cs16client"')
