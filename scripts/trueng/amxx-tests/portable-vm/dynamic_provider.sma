@@ -17,7 +17,8 @@ public plugin_natives()
     register_native("test_style1_many", "handle_style1_many", 1);
     register_native("test_style1_noargs", "handle_style1_noargs", 1);
     register_native("test_style1_reference", "handle_style1_reference", 1);
-    return 12;
+    register_native("test_style1_name", "handle_style1_name", 1);
+    return 13;
 }
 
 public handle_add(plugin, count)
@@ -105,6 +106,12 @@ public handle_style1_reference(&value)
     param_convert(1);
     value += 1;
     return value;
+}
+
+public handle_style1_name(const text[])
+{
+    param_convert(1);
+    return equal(text, "zombie") ? 5488 : -1;
 }
 
 public reject_unknown_style()

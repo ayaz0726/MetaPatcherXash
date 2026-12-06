@@ -279,8 +279,8 @@ static void test_dynamic_natives(const std::vector<unsigned char>& provider_imag
     // Match the real load_amxscript preinitialization window: the provider's
     // own dynamic import is not bound until plugin_natives registers it.
     provider.amx.flags |= AMX_FLAG_PRENIT;
-    require(run(&provider.amx, "plugin_natives") == 12,
-            "actual register_native creates six style-0 and six style-1 registrations");
+    require(run(&provider.amx, "plugin_natives") == 13,
+            "actual register_native creates six style-0 and seven style-1 registrations");
     provider.amx.flags &= ~AMX_FLAG_PRENIT;
 
     AMX_NATIVE_INFO *registered = BuildNativeTable();
@@ -302,8 +302,8 @@ static void test_dynamic_natives(const std::vector<unsigned char>& provider_imag
             "actual registration rejects undefined style values");
     require(test_native_error.find("0 or 1") != std::string::npos,
             "invalid-style rejection identifies accepted values");
-    require(amx_Exec(&consumer.amx, &result, public_index(&consumer.amx, "style1_reference_rejected")) == AMX_ERR_NATIVE,
-            "style-1 param_convert fails before dereferencing a foreign AMX address");
+    require(run(&consumer.amx, "style1_reference_supported") == 42,
+            "style-1 param_convert preserves references, copy-back and string contents");
     require(run(&consumer.amx, "style1_values") == 42,
             "style-1 calls still work after a rejected reference call");
     require(amx_Exec(&provider.amx, &result, public_index(&provider.amx, "reject_convert")) == AMX_ERR_NATIVE,

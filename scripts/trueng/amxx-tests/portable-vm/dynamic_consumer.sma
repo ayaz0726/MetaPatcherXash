@@ -12,6 +12,7 @@ native test_style1_nested(value);
 native test_style1_many(a, b, c, d, e, f, g, h, i, j, k, l, m, n, o, p);
 native test_style1_noargs();
 native test_style1_reference(&value);
+native test_style1_name(const text[]);
 
 public dynamic_calls()
 {
@@ -56,8 +57,13 @@ public style1_values()
     return 42;
 }
 
-public style1_reference_rejected()
+public style1_reference_supported()
 {
     new value = 41;
-    return test_style1_reference(value);
+    new untouched = 99;
+    if (test_style1_reference(value) != 42 || value != 42 || untouched != 99)
+        return 1;
+    if (test_style1_name("zombie") != 5488)
+        return 2;
+    return 42;
 }
