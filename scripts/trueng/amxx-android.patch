@@ -3722,17 +3722,21 @@ index d5ae1c7..dc1187d 100755
  
  	Debugger *pDebugger = (Debugger *)pNative->amx->userdata[UD_DEBUGGER];
  	if (pDebugger)
-@@ -112,7 +131,8 @@ int amxx_DynaCallback(int idx, AMX *amx, cell *params)
+@@ -112,7 +131,12 @@ int amxx_DynaCallback(int idx, AMX *amx, cell *params)
  		pDebugger->BeginExec();
  	}
  
 -	err = amx_ExecPerf(pNative->amx, &ret, pNative->func);
++#if AMX_PORTABLE_C
++	if (err == AMX_ERR_NONE && pNative->style == 1 && !paramBridge.Reserve())
++		err = AMX_ERR_MEMORY;
++#endif
 +	if (err == AMX_ERR_NONE)
 +		err = amx_ExecPerf(pNative->amx, &ret, pNative->func);
  	if (err != AMX_ERR_NONE)
  	{
  		if (pDebugger && pDebugger->ErrorExists())
-@@ -133,5 +153,9 @@ int amxx_DynaCallback(int idx, AMX *amx, cell *params)
+@@ -133,5 +157,9 @@ int amxx_DynaCallback(int idx, AMX *amx, cell *params)
  	}
  
  	/* Restore everything */
@@ -3742,7 +3746,7 @@ index d5ae1c7..dc1187d 100755
 +#endif
  	g_pCurNative = pSaveNative;
  	g_CurError = saveError;
-@@ -149,6 +173,27 @@ int amxx_DynaCallback(int idx, AMX *amx, cell *params)
+@@ -149,6 +177,27 @@ int amxx_DynaCallback(int idx, AMX *amx, cell *params)
  	return ret;
  }
  
@@ -3770,7 +3774,7 @@ index d5ae1c7..dc1187d 100755
  AMX_NATIVE_INFO *BuildNativeTable()
  {
  	if (g_RegNatives.length() < 1)
-@@ -164,7 +209,11 @@ AMX_NATIVE_INFO *BuildNativeTable()
+@@ -164,7 +213,11 @@ AMX_NATIVE_INFO *BuildNativeTable()
  	{
  		pNative = g_RegNatives[i];
  		info.name = pNative->name.chars();
@@ -3782,7 +3786,7 @@ index d5ae1c7..dc1187d 100755
  		pNatives[i] = info;
  	}
  	pNatives[g_RegNatives.length()].name = NULL;
-@@ -402,6 +451,17 @@ static cell AMX_NATIVE_CALL vdformat(AMX *amx, cell *params)
+@@ -402,6 +455,17 @@ static cell AMX_NATIVE_CALL vdformat(AMX *amx, cell *params)
  //I've no idea how he thought of this, but it's great.  No idea how well it works.
  static cell AMX_NATIVE_CALL param_convert(AMX *amx, cell *params)
  {
@@ -3800,7 +3804,7 @@ index d5ae1c7..dc1187d 100755
  	if (!g_pCurNative || (g_pCurNative->amx != amx))
  	{
  		LogError(amx, AMX_ERR_NATIVE, "Not currently in a dynamic native");
-@@ -422,6 +482,7 @@ static cell AMX_NATIVE_CALL param_convert(AMX *amx, cell *params)
+@@ -422,6 +486,7 @@ static cell AMX_NATIVE_CALL param_convert(AMX *amx, cell *params)
  	* (cell *)(data+(int)amx->frm+(p+2)*sizeof(cell)) -= (cell)data-(cell)realdata;
  
  	return 1;
@@ -3808,7 +3812,7 @@ index d5ae1c7..dc1187d 100755
  }
  
  static cell AMX_NATIVE_CALL register_library(AMX *amx, cell *params)
-@@ -437,8 +498,17 @@ static cell AMX_NATIVE_CALL register_library(AMX *amx, cell *params)
+@@ -437,8 +502,17 @@ static cell AMX_NATIVE_CALL register_library(AMX *amx, cell *params)
  //register_native(const name[], const handler[])
  static cell AMX_NATIVE_CALL register_native(AMX *amx, cell *params)
  {
@@ -3826,7 +3830,7 @@ index d5ae1c7..dc1187d 100755
  
  	g_Initialized = true;
  
-@@ -457,6 +527,9 @@ static cell AMX_NATIVE_CALL register_native(AMX *amx, cell *params)
+@@ -457,6 +531,9 @@ static cell AMX_NATIVE_CALL register_native(AMX *amx, cell *params)
  	pNative->amx = amx;
  	pNative->func = idx;
  	
@@ -3836,7 +3840,7 @@ index d5ae1c7..dc1187d 100755
  	//we'll apply a safety buffer too
  	//make our function
  	int size = amxx_DynaCodesize();
-@@ -476,6 +549,7 @@ static cell AMX_NATIVE_CALL register_native(AMX *amx, cell *params)
+@@ -476,6 +553,7 @@ static cell AMX_NATIVE_CALL register_native(AMX *amx, cell *params)
  	int id = (int)g_RegNatives.length();
  	
  	amxx_DynaMake(pNative->pfn, id);
@@ -3844,7 +3848,7 @@ index d5ae1c7..dc1187d 100755
  	pNative->func = idx;
  	pNative->style = params[3];
  
-@@ -491,10 +565,12 @@ void ClearPluginLibraries()
+@@ -491,10 +569,12 @@ void ClearPluginLibraries()
  	ClearLibraries(LibSource_Plugin);
  	for (size_t i=0; i<g_RegNatives.length(); i++)
  	{
@@ -8582,7 +8586,7 @@ diff --git a/amxmodx/TruengParamBridge.h b/amxmodx/TruengParamBridge.h
 new file mode 100644
 --- /dev/null
 +++ b/amxmodx/TruengParamBridge.h
-@@ -0,0 +1,68 @@
+@@ -0,0 +0,88 @@
 +#pragma once
 +#include <algorithm>
 +#include <cstring>
@@ -8605,10 +8609,29 @@ new file mode 100644
 +    cell savedHeap;
 +    int parameterCount;
 +    int failureCode = 0;
++    cell poolStart = 0;
++    cell *pool = nullptr;
++    size_t poolCapacity = 0;
++    size_t poolUsed = 0;
 +    std::vector<TruengConvertedParameter> converted;
 +
 +    TruengParamBridge(AMX *source, AMX *destination, int count)
 +      : caller(source), provider(destination), savedHeap(destination->hea), parameterCount(count) {}
++
++    bool Reserve() {
++        // Allocate before entering amx_ExecPerf. The portable interpreter
++        // caches its heap bounds at entry and does not support new heap
++        // allocations made inside a running Pawn native callback.
++        const int preferred[] = {2048, 1024, 512, 256, 128, 64};
++        for (int cells : preferred) {
++            if (amx_Allot(provider, cells, &poolStart, &pool) == AMX_ERR_NONE) {
++                poolCapacity = static_cast<size_t>(cells);
++                return true;
++            }
++        }
++        failureCode = 8;
++        return false;
++    }
 +
 +    bool Convert(cell index) {
 +        if (index < 1 || index > parameterCount) { failureCode = 1; return false; }
@@ -8625,13 +8648,14 @@ new file mode 100644
 +        // the unallocated area of the caller's VM.
 +        const cell end = sourceOffset < caller->hea ? caller->hea : caller->stp;
 +        if (end <= sourceOffset) { failureCode = 5; return false; }
-+        constexpr size_t maxCells = 1024;
++        constexpr size_t maxCells = 512;
 +        const size_t available = static_cast<size_t>(end - sourceOffset) / sizeof(cell);
-+        const size_t count = std::min(available, maxCells);
++        const size_t count = std::min({available, maxCells, poolCapacity - poolUsed});
 +        if (count == 0) { failureCode = 6; return false; }
-+        cell temporaryOffset = 0;
-+        cell *destination = nullptr;
-+        if (amx_Allot(provider, static_cast<int>(count), &temporaryOffset, &destination) != AMX_ERR_NONE) { failureCode = 7; return false; }
++        if (!pool || poolUsed + count > poolCapacity) { failureCode = 7; return false; }
++        const cell temporaryOffset = poolStart + static_cast<cell>(poolUsed * sizeof(cell));
++        cell *destination = pool + poolUsed;
++        poolUsed += count;
 +        TruengConvertedParameter mapping;
 +        mapping.caller = source;
 +        mapping.provider = destination;
