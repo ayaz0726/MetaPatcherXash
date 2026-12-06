@@ -4,11 +4,11 @@ plugins {
 }
 
 android {
-    namespace = "com.trueng.xashamxx"
+    namespace = "com.viexa.xashamxx"
     compileSdk = 35
 
     defaultConfig {
-        applicationId = "com.trueng.xashamxx"
+        applicationId = "com.viexa.xashamxx"
         minSdk = 26
         targetSdk = 35
         versionCode = 2
@@ -20,14 +20,14 @@ android {
     productFlavors {
         create("fwgs") {
             dimension = "client"
-            applicationId = "com.trueng.xashfwgs"
-            resValue("string", "app_name", "Trueng Xash3D FWGS")
+            applicationId = "com.viexa.xashfwgs"
+            resValue("string", "app_name", "Viexa Xash3D FWGS")
             resValue("string", "client_variant", "XASH3D FWGS")
         }
         create("cs16client") {
             dimension = "client"
-            applicationId = "com.trueng.cs16client"
-            resValue("string", "app_name", "Trueng CS16Client")
+            applicationId = "com.viexa.cs16client"
+            resValue("string", "app_name", "Viexa CS16Client")
             resValue("string", "client_variant", "CS16CLIENT")
         }
     }
