@@ -111,7 +111,7 @@ public handle_style1_reference(&value)
 public handle_style1_name(const text[])
 {
     param_convert(1);
-    return equal(text, "zombie") ? 5488 : -1;
+    return text[0] == 'z' && text[1] == 'o' && text[2] == 'm' && text[3] == 'b' && text[4] == 'i' && text[5] == 'e' && text[6] == 0 ? 5488 : -1;
 }
 
 public reject_unknown_style()
