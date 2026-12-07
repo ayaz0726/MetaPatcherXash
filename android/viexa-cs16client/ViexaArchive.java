@@ -76,6 +76,75 @@ public final class ViexaArchive {
             && findChild(configs, "plugins.ini") != null;
     }
 
+
+    /**
+     * Ensure Metamod loads the ACTUAL installed AMXX ARM64 library.
+     * The old addons.zip installer preserved any existing plugins.ini and
+     * Metamod therefore often had no working AMXX entry. The new bridge
+     * avoids Android external-storage dlopen restrictions by using the
+     * extracted native library in the CS16Client APK. It backs up config.
+     */
+    public String ensureArm64AmxxPlugin(String nativeLibraryDir) throws IOException {
+        java.io.File core = new java.io.File(nativeLibraryDir, "libmm_amxmodx.so");
+        if (!core.isFile() || core.length() < 200_000)
+            throw new IOException("AMXX ARM64 libmm_amxmodx.so APK native klasorunde yok.");
+        String full = core.getCanonicalPath();
+        if (!full.startsWith("/data/") || full.contains(" ")
+                || !full.endsWith("/libmm_amxmodx.so"))
+            throw new IOException("AMXX ARM64 kutuphane yolu gecersiz.");
+        Uri parent = ensureDir("addons/metamod");
+        Uri file = findChild(parent, "plugins.ini");
+        if (file == null)
+            file = DocumentsContract.createDocument(cr, parent,
+                "application/octet-stream", "plugins.ini");
+        if (file == null) throw new IOException("Metamod plugins.ini olusturulamadi.");
+        byte[] original;
+        try (InputStream in = cr.openInputStream(file)) {
+            if (in == null) throw new IOException("Metamod plugins.ini okunamadi.");
+            java.io.ByteArrayOutputStream bytes = new java.io.ByteArrayOutputStream();
+            copy(in, bytes, 128 * 1024);
+            original = bytes.toByteArray();
+        }
+        String previous = new String(original, StandardCharsets.UTF_8);
+        String desired = "linux " + full;
+        StringBuilder fixed = new StringBuilder();
+        boolean written = false;
+        for (String row : previous.split("\\r?\\n", -1)) {
+            String trimmed = row.trim().toLowerCase(java.util.Locale.US);
+            boolean amxxLine = !trimmed.startsWith(";") && !trimmed.startsWith("#")
+                && !trimmed.startsWith("//") && trimmed.contains("libmm_amxmodx")
+                && (trimmed.startsWith("linux ") || trimmed.startsWith("lin64 ")
+                    || trimmed.startsWith("lin32 "));
+            if (amxxLine) {
+                if (!written) {
+                    fixed.append(desired).append('\n');
+                    written = true;
+                }
+            } else fixed.append(row).append('\n');
+        }
+        if (!written) fixed.append(desired).append('\n');
+        String updated = fixed.toString().replaceAll("\\n+$", "\\n");
+        if (updated.equals(previous) || updated.equals(previous + "\n"))
+            return "AMXX Metamod yolu hazir: " + full;
+
+        // Preserve the user's original configuration before updating AMXX.
+        Uri backup = findChild(parent, "plugins.ini.viexa-backup");
+        if (backup == null) {
+            backup = DocumentsContract.createDocument(cr, parent,
+                "application/octet-stream", "plugins.ini.viexa-backup");
+            if (backup == null) throw new IOException("Metamod plugins.ini yedegi olusturulamadi.");
+            try (OutputStream output = cr.openOutputStream(backup, "wt")) {
+                if (output == null) throw new IOException("Metamod plugins.ini yedegi yazilamadi.");
+                output.write(original);
+            }
+        }
+        try (OutputStream output = cr.openOutputStream(file, "wt")) {
+            if (output == null) throw new IOException("Metamod plugins.ini guncellenemedi.");
+            output.write(updated.getBytes(StandardCharsets.UTF_8));
+        }
+        return "AMXX ARM64 Metamod girisi etkinlestirildi: " + full;
+    }
+
     private String column(Uri uri, String column) throws IOException {
         try (Cursor cursor = cr.query(uri, new String[]{column}, null, null, null)) {
             if (cursor != null && cursor.moveToFirst()) return cursor.getString(0);
