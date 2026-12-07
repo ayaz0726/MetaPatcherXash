@@ -145,10 +145,39 @@ public final class ViexaArchive {
         }
     }
 
+    public interface ProgressListener {
+        void onProgress(int scanned, int total, String file, int installed, int kept, long bytes);
+    }
+
+    private int countInstallable(boolean botsOnly) throws IOException {
+        int count = 0;
+        try (ZipInputStream zip = new ZipInputStream(
+                new BufferedInputStream(context.getAssets().open(ASSET)))) {
+            ZipEntry entry;
+            while ((entry = zip.getNextEntry()) != null) {
+                String name = entry.getName();
+                if (!entry.isDirectory() && name.startsWith("addons/")) {
+                    boolean bot = name.startsWith("addons/ebot/")
+                        || name.startsWith("addons/yapb/");
+                    if (!botsOnly || bot) count++;
+                }
+                zip.closeEntry();
+            }
+        }
+        return count;
+    }
+
     public Report install(boolean botsOnly) throws IOException {
+        return install(botsOnly, null);
+    }
+
+    public Report install(boolean botsOnly, ProgressListener listener) throws IOException {
         String actualHash = digest();
         if (!EXPECTED_SHA256.equalsIgnoreCase(actualHash))
             throw new IOException("Paket dogrulanamadi (addons.zip SHA-256).");
+        int totalFiles = countInstallable(botsOnly);
+        if (totalFiles == 0) throw new IOException("Paket bos, kurulacak dosya yok.");
+        if (listener != null) listener.onProgress(0, totalFiles, "Paket dogrulandi", 0, 0, 0);
         Report report = new Report();
         int seen = 0;
         long totalBytes = 0;
@@ -201,6 +230,10 @@ public final class ViexaArchive {
                             throw new IOException("Dosya kurulamadi: " + rel, writeError);
                         }
                     }
+                }
+                if (!entry.isDirectory() && (!botsOnly || bot) && listener != null) {
+                    listener.onProgress(seen, totalFiles, rel, report.written,
+                        report.existing, report.bytes);
                 }
                 zip.closeEntry();
             }
