@@ -107,6 +107,10 @@ jobs:
           python3 scripts/viexa/patch_engine.py native/xash3d
           grep -q 'COM_AMXX_Setup' native/xash3d/engine/common/lib_common.c
           grep -q 'using pre-staged Android library' native/xash3d/engine/common/lib_common.c
+      - name: Fix Xash3D Android private library loader for Metamod-R
+        run: |
+          python3 scripts/viexa/patch_android_loader.py native/xash3d
+          grep -q 'Viexa: direct private AMXX dlopen' native/xash3d/engine/platform/android/lib_android.c
       - name: Recover Xash3D physics API from YaPB behind Metamod-R
         run: |
           python3 scripts/viexa/patch_physics.py native/xash3d
@@ -141,6 +145,10 @@ jobs:
           fi
           if ! grep -a -q 'using pre-staged Android library' /tmp/viexa-libxash.so; then
             echo 'ERROR: Viexa ARM64 private addon bootstrap not wired into native engine'
+            exit 1
+          fi
+          if ! grep -a -q 'Viexa: direct private AMXX dlopen' /tmp/viexa-libxash.so; then
+            echo 'ERROR: missing engine Android direct Metamod-R dlopen fix'
             exit 1
           fi
           if ! grep -a -q 'AMX Mod X support enabled, metamod at' /tmp/viexa-libxash.so; then
