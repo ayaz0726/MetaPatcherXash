@@ -1,0 +1,35 @@
+name: Export Android APK Packaging Tools
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/export-apk-tools.yml'
+permissions:
+  contents: read
+jobs:
+  export-tools:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: android-actions/setup-android@v4
+      - name: Install official Android SDK Build Tools 36
+        run: sdkmanager --install 'build-tools;36.0.0'
+      - name: Export official zipalign and apksigner with dependencies
+        run: |
+          set -eu
+          dir="$ANDROID_HOME/build-tools/36.0.0"
+          mkdir -p apktools/lib
+          cp "$dir/zipalign" apktools/
+          cp "$dir/apksigner" apktools/
+          cp "$dir/lib/apksigner.jar" apktools/lib/
+          cp -a "$dir/lib64" apktools/lib64
+          chmod +x apktools/zipalign apktools/apksigner
+          test -s apktools/lib/apksigner.jar
+          test -x apktools/zipalign
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Viexa-Official-Android-Package-Tools
+          path: apktools/
+          if-no-files-found: error
+          retention-days: 1
