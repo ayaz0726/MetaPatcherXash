@@ -61,6 +61,20 @@ jobs:
           )
           p.write_text(old.replace(anchor, hook, 1), encoding='utf-8')
           PY
+      - name: Install safe Viexa Xash3D Launch gateway
+        run: |
+          cp android/viexa-installer/ViexaLaunchGateway.java native/xash3d/android/app/src/main/java/su/xash/engine/ViexaLaunchGateway.java
+          python3 - <<'PY'
+          from pathlib import Path
+          p=Path('native/xash3d/android/app/src/main/AndroidManifest.xml')
+          s=p.read_text(encoding='utf-8')
+          marker='\t\t<activity\n\t\t\tandroid:name=".XashActivity"'
+          assert marker in s
+          s=s.replace(marker,
+              '\t\t<activity android:name=".ViexaLaunchGateway" android:exported="true" />\n'
+              +marker,1)
+          p.write_text(s,encoding='utf-8')
+          PY
       - name: Patch real Xash3D engine for Android Metamod-R / AMXX 1.9
         run: |
           python3 scripts/viexa/patch_engine.py native/xash3d
