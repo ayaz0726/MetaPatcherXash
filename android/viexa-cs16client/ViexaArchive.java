@@ -179,18 +179,27 @@ public final class ViexaArchive {
                         Uri created = DocumentsContract.createDocument(cr, parent,
                             "application/octet-stream", fileName);
                         if (created == null) throw new IOException("Dosya olusturulamadi: " + rel);
-                        try (OutputStream out = cr.openOutputStream(created, "w")) {
-                            if (out == null) throw new IOException("Dosya yazilamadi: " + rel);
-                            byte[] buf = new byte[32768];
-                            int n;
-                            while ((n = zip.read(buf)) != -1) {
-                                totalBytes += n;
-                                if (totalBytes > MAX_BYTES) throw new IOException("ZIP boyut siniri.");
-                                out.write(buf, 0, n);
-                                report.bytes += n;
+                        try {
+                            try (OutputStream out = cr.openOutputStream(created, "w")) {
+                                if (out == null) throw new IOException("Dosya yazilamadi: " + rel);
+                                byte[] buf = new byte[32768];
+                                int n;
+                                while ((n = zip.read(buf)) != -1) {
+                                    totalBytes += n;
+                                    if (totalBytes > MAX_BYTES) throw new IOException("ZIP boyut siniri.");
+                                    out.write(buf, 0, n);
+                                    report.bytes += n;
+                                }
                             }
+                            report.written++;
+                        } catch (Exception writeError) {
+                            // Never leave a broken, half-written file that a retry
+                            // would mistake for an installed addon.
+                            try { DocumentsContract.deleteDocument(cr, created); }
+                            catch (Exception ignored) {}
+                            if (writeError instanceof IOException) throw (IOException) writeError;
+                            throw new IOException("Dosya kurulamadi: " + rel, writeError);
                         }
-                        report.written++;
                     }
                 }
                 zip.closeEntry();
