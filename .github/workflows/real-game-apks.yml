@@ -10,6 +10,7 @@ on:
       - '.gitmodules'
       - 'scripts/viexa/**'
       - 'android/viexa-installer/**'
+      - 'android/viexa-cs16client/**'
 
 permissions:
   contents: read
@@ -56,7 +57,6 @@ jobs:
               '\t\t\tviexaInstaller.start()\n'
               '\t\t\ttrue\n'
               '\t\t}\n'
-              '\t\tviexaInstaller.offerOnFirstLaunch()\n'
               + anchor
           )
           p.write_text(old.replace(anchor, hook, 1), encoding='utf-8')
@@ -144,6 +144,14 @@ jobs:
           cp -a native/cs16-client/3rdparty/yapb/cfg/. "$output/"
           test -f "$output/touch/radioselector.cfg"
           test -d "$output/gfx/shell"
+      - name: Install Viexa CS16Client main screen and bundled-archive installers
+        run: |
+          set -eu
+          target=native/cs16-client/android/app/src/main/java/su/xash/cs16client
+          cp android/viexa-cs16client/MainActivity.java "$target/MainActivity.java"
+          cp android/viexa-cs16client/ViexaArchive.java "$target/ViexaArchive.java"
+          cp android/viexa-cs16client/ViexaSmaCompiler.java "$target/ViexaSmaCompiler.java"
+          grep -q 'class ViexaSmaCompiler' "$target/ViexaSmaCompiler.java"
       - name: Compile CS16Client Android APK
         working-directory: native/cs16-client/android
         run: |
@@ -156,6 +164,11 @@ jobs:
           # Fail rather than ship an engine that renders purple/black touch icons.
           unzip -l native/cs16-client/android/app/build/outputs/apk/git/debug/app-git-debug.apk | grep -q 'assets/touch/radioselector.cfg'
           unzip -l native/cs16-client/android/app/build/outputs/apk/git/debug/app-git-debug.apk | grep -q 'assets/gfx/shell/'
+          # The functional four-button Java launcher must be in a compiled DEX.
+          unzip -p native/cs16-client/android/app/build/outputs/apk/git/debug/app-git-debug.apk classes.dex > /tmp/viexa-classes.dex
+          unzip -p native/cs16-client/android/app/build/outputs/apk/git/debug/app-git-debug.apk classes2.dex >> /tmp/viexa-classes.dex
+          grep -a -q 'ViexaArchive' /tmp/viexa-classes.dex
+          grep -a -q 'ViexaSmaCompiler' /tmp/viexa-classes.dex
           python3 - <<'PY'
           from zipfile import ZipFile
           p='native/cs16-client/android/app/build/outputs/apk/git/debug/app-git-debug.apk'
