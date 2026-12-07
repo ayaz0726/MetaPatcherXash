@@ -164,9 +164,7 @@ public final class ViexaLaunchGateway extends Activity {
             game.putExtra("package", clientPackage);
             // The stock CS16Client uses -dll @yapb; in safe mode run the
             // original engine and server DLL without Metamod interception.
-            game.putExtra("argv", safeMode
-                ? "-dev 2 -console -log"
-                : "-dev 2 -console -log -dll @yapb");
+            game.putExtra("argv", "-dev 2 -console -log -dll @yapb");
             if (safeMode)
                 game.putExtra("env", new String[]{"XASH3D_DISABLE_AMXX", "1"});
             Log.i(TAG, "Launch: gameRoot=" + gameRoot + ", safe=" + safeMode);
