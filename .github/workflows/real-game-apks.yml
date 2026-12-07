@@ -91,6 +91,7 @@ jobs:
         run: |
           cp android/viexa-installer/ViexaLaunchGateway.java native/xash3d/android/app/src/main/java/su/xash/engine/ViexaLaunchGateway.java
           cp android/viexa-installer/ViexaAmxxBootstrap.java native/xash3d/android/app/src/main/java/su/xash/engine/ViexaAmxxBootstrap.java
+          grep -q 'Metamod-R -> CS GameDLL' native/xash3d/android/app/src/main/java/su/xash/engine/ViexaLaunchGateway.java
           python3 - <<'PY'
           from pathlib import Path
           p=Path('native/xash3d/android/app/src/main/AndroidManifest.xml')
