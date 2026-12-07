@@ -18,6 +18,8 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.widget.Button;
 import android.widget.LinearLayout;
+import android.widget.ProgressBar;
+import android.widget.HorizontalScrollView;
 import android.widget.ScrollView;
 import android.widget.TextView;
 
@@ -50,6 +52,11 @@ public final class MainActivity extends Activity {
     private Button botButton;
     private Button compilerButton;
     private Button launchButton;
+    private Button safeLaunchButton;
+    private ProgressBar progressBar;
+    private TextView progressDetail;
+    private LinearLayout[] sections = new LinearLayout[4];
+    private Button[] sectionButtons = new Button[4];
 
     private int dp(float n) { return Math.round(n * getResources().getDisplayMetrics().density); }
 
@@ -101,76 +108,169 @@ public final class MainActivity extends Activity {
         scroll.setBackgroundColor(0xFF101218);
         LinearLayout main = new LinearLayout(this);
         main.setOrientation(LinearLayout.VERTICAL);
-        main.setPadding(dp(22), dp(28), dp(22), dp(24));
+        main.setPadding(dp(20), dp(22), dp(20), dp(25));
         scroll.addView(main);
         setContentView(scroll);
 
-        TextView brand = text("VIEXA", 31, 0xFFFFCB69, true);
+        TextView brand = text("VIEXA", 30, 0xFFFFCB69, true);
         brand.setLetterSpacing(0.11f);
         main.addView(brand);
-
-        TextView sub = text("COUNTER-STRIKE 1.6  •  AMXX 1.9", 13, 0xFF9CA5B4, true);
+        TextView sub = text("COUNTER-STRIKE 1.6  |  AMXX 1.9", 12, 0xFF9CA5B4, true);
         LinearLayout.LayoutParams subp = new LinearLayout.LayoutParams(-1, -2);
-        subp.bottomMargin = dp(22);
+        subp.bottomMargin = dp(18);
         main.addView(sub, subp);
 
-        folderLabel = text("", 13, 0xFFBEC8D8, false);
-        folderLabel.setPadding(dp(15), dp(16), dp(15), dp(16));
+        folderLabel = text("", 13, 0xFFE3EBF6, false);
+        folderLabel.setPadding(dp(13), dp(14), dp(13), dp(14));
         folderLabel.setBackground(shape(0xFF1C202A, 0xFF343B4A));
         LinearLayout.LayoutParams folderp = new LinearLayout.LayoutParams(-1, -2);
-        folderp.bottomMargin = dp(12);
+        folderp.bottomMargin = dp(14);
         main.addView(folderLabel, folderp);
         updateFolder();
 
-        Button choose = button("Oyun Klasörünü Seç  •  xash / cstrike",
-                0xFF282E3C, Color.WHITE, v -> pickGame(NO_ACTION));
-        main.addView(choose);
+        HorizontalScrollView navScroll = new HorizontalScrollView(this);
+        navScroll.setHorizontalScrollBarEnabled(false);
+        LinearLayout nav = new LinearLayout(this);
+        nav.setOrientation(LinearLayout.HORIZONTAL);
+        nav.setPadding(0, 0, 0, dp(10));
+        String[] names = {"OYUN", "AMXX / ADDONS", "BOTLAR", "SMA"};
+        for (int i = 0; i < names.length; i++) {
+            final int section = i;
+            Button tab = button(names[i], 0xFF232835, 0xFFC7CFDB, v -> showSection(section));
+            tab.setTextSize(12);
+            LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, dp(45));
+            p.setMargins(0, 0, dp(7), 0);
+            tab.setPadding(dp(11), 0, dp(11), 0);
+            tab.setLayoutParams(p);
+            sectionButtons[i] = tab;
+            nav.addView(tab);
+        }
+        navScroll.addView(nav);
+        main.addView(navScroll);
 
-        addonsButton = button("1   Addons'u Kur", 0xFFE0AA4A, 0xFF17191E,
-                v -> ensureGameThen(INSTALL_ADDONS));
-        main.addView(addonsButton);
+        for (int i = 0; i < sections.length; i++) {
+            sections[i] = new LinearLayout(this);
+            sections[i].setOrientation(LinearLayout.VERTICAL);
+            sections[i].setVisibility(View.GONE);
+            sections[i].setPadding(dp(14), dp(15), dp(14), dp(12));
+            sections[i].setBackground(shape(0xFF1B202A, 0xFF343B4A));
+            main.addView(sections[i], new LinearLayout.LayoutParams(-1, -2));
+        }
 
-        botButton = button("2   Bot Paketini Yükle  (E-Bot / YaPB)",
-                0xFF282E3C, 0xFFFFDF9C, v -> ensureGameThen(INSTALL_BOTS));
-        main.addView(botButton);
+        // OYUN: only this section starts an Android Activity.
+        addHeading(sections[0], "Oyun Baslat", "Oyun motorunun erisim iznini ve dosyalarini baslatmadan once kontrol et.");
+        sections[0].addView(button("Oyun Klasorunu Sec", 0xFF303846, Color.WHITE,
+            v -> pickGame(NO_ACTION)));
+        launchButton = button("LAUNCH  -  Counter-Strike", 0xFF56B487, 0xFF07140F,
+            v -> launchGame(false));
+        sections[0].addView(launchButton);
+        safeLaunchButton = button("Guvenli Baslat  (AMXX kapali)", 0xFF303846, Color.WHITE,
+            v -> launchGame(true));
+        sections[0].addView(safeLaunchButton);
+        sections[0].addView(button("Motoru Ac / Cokme Kayitlari", 0xFF303846, 0xFFFFDF9C,
+            v -> openEngine()));
+        addNote(sections[0],
+            "Ilk Launch'ta Viexa Xash3D dosya erisimi isteyebilir. "
+            + "Izin vermeden motor acilmayacak. Guvenli Baslat calisiyor ama "
+            + "normal Launch kapaniyorsa sorun AMXX/Metamod zincirinde olabilir.");
 
-        compilerButton = button("3   SMA Compiler  (.sma → .amxx)",
-                0xFF282E3C, Color.WHITE, v -> ensureGameThen(COMPILE));
-        main.addView(compilerButton);
+        // AMXX: complete addons zip with true per-file progress.
+        addHeading(sections[1], "Metamod-R + AMXX 1.9",
+            "Gonderdigin 1.172 ogelik addons.zip, cstrike/addons konumuna kurulur.");
+        addonsButton = button("Addons'u Kur", 0xFFE0AA4A, 0xFF17191E,
+            v -> ensureGameThen(INSTALL_ADDONS));
+        sections[1].addView(addonsButton);
+        addNote(sections[1], "Mevcut plugin veya plugins.ini dosyalari silinmez. "
+            + "Her dosyanin kurulumu, korunan dosya sayisi ve ilerleme asagida gorunur.");
 
-        launchButton = button("4   LAUNCH  •  Counter-Strike", 0xFF56B487,
-                0xFF07140F, v -> launchGame());
-        main.addView(launchButton);
+        // Botlar: a distinct repair action.
+        addHeading(sections[2], "Bot Paketleri", "E-Bot ve YaPB dosyalarini ayri kontrol et.");
+        botButton = button("Bot Paketini Yukle", 0xFFE0AA4A, 0xFF17191E,
+            v -> ensureGameThen(INSTALL_BOTS));
+        sections[2].addView(botButton);
+        addNote(sections[2], "Tam Addons kurulumu botlari da icerir. Bu buton "
+            + "yalnizca eksik E-Bot / YaPB dosyalarini tamamlar.");
 
-        TextView hint = text(
-            "Addons paketi APK icindedir. Ilk kurulumda yalnizca kendi xash "
-            + "oyun klasorunu sec. SMA derleyici secilen dosyayi "
-            + "addons/amxmodx/plugins icine kaydeder.", 12, 0xFF8F98A7, false);
-        LinearLayout.LayoutParams hintp = new LinearLayout.LayoutParams(-1, -2);
-        hintp.topMargin = dp(5);
-        main.addView(hint, hintp);
+        // SMA: real ARM64 executable, output to the installed cstrike tree.
+        addHeading(sections[3], "SMA Compiler", "Pawn .sma dosyasini derle ve .amxx olarak kaydet.");
+        compilerButton = button("SMA Dosyasi Sec ve Derle", 0xFFE0AA4A, 0xFF17191E,
+            v -> ensureGameThen(COMPILE));
+        sections[3].addView(compilerButton);
+        addNote(sections[3], "Derleme cikisi: cstrike/addons/amxmodx/plugins/"
+            + "\\nGerekirse dosya adini plugins.ini'ye de eklemelisin.");
 
-        TextView statusTitle = text("KURULUM / DERLEME DURUMU", 13, 0xFFFFCB69, true);
-        LinearLayout.LayoutParams labelp = new LinearLayout.LayoutParams(-1, -2);
-        labelp.topMargin = dp(20);
-        labelp.bottomMargin = dp(7);
-        main.addView(statusTitle, labelp);
+        TextView statusTitle = text("ISLEM TAKIBI", 13, 0xFFFFCB69, true);
+        LinearLayout.LayoutParams sp = new LinearLayout.LayoutParams(-1, -2);
+        sp.topMargin = dp(21);
+        sp.bottomMargin = dp(9);
+        main.addView(statusTitle, sp);
 
-        status = text("Viexa hazir. Once oyun klasorunu sec.", 13, 0xFFE4EAF3, false);
+        progressBar = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+        progressBar.setMax(100);
+        progressBar.setProgress(0);
+        progressBar.setVisibility(View.GONE);
+        main.addView(progressBar, new LinearLayout.LayoutParams(-1, dp(11)));
+
+        progressDetail = text("Kurulum baslamadi.", 12, 0xFFFFCB69, false);
+        progressDetail.setPadding(0, dp(8), 0, dp(7));
+        main.addView(progressDetail);
+        status = text("Viexa hazir. Ilk olarak xash klasorunu sec.", 13, 0xFFE4EAF3, false);
         status.setTextIsSelectable(true);
-        status.setPadding(dp(15), dp(16), dp(15), dp(16));
+        status.setPadding(dp(14), dp(14), dp(14), dp(15));
         status.setBackground(shape(0xFF1B202A, 0xFF373D4A));
         main.addView(status, new LinearLayout.LayoutParams(-1, -2));
-        try {
-            if (new ViexaArchive(this, gameTree).isBundled())
-                setStatus("AMXX / Metamod-R addons.zip APK icinde hazir. Oyun klasorunu secip Addons'u Kur'a bas.");
-        } catch (Exception ignored) {
-            // First run intentionally has no saved tree.
+
+        showSection(0);
+        setStatus(getSharedPreferences("viexa_cs", MODE_PRIVATE)
+            .getString("last_status", "Hazir. AMXX / ADDONS bolumunde kurulum yapabilirsin."));
+    }
+
+    private void addHeading(LinearLayout panel, String title, String sub) {
+        TextView heading = text(title, 20, 0xFFF4F6FA, true);
+        panel.addView(heading);
+        TextView caption = text(sub, 13, 0xFFABB4C3, false);
+        LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(-1, -2);
+        p.bottomMargin = dp(16);
+        p.topMargin = dp(6);
+        panel.addView(caption, p);
+    }
+
+    private void addNote(LinearLayout panel, String message) {
+        TextView hint = text(message, 12, 0xFF9BA6B8, false);
+        hint.setPadding(dp(5), dp(6), dp(5), dp(8));
+        panel.addView(hint, new LinearLayout.LayoutParams(-1, -2));
+    }
+
+    private void showSection(int which) {
+        for (int i = 0; i < sections.length; i++) {
+            sections[i].setVisibility(i == which ? View.VISIBLE : View.GONE);
+            sectionButtons[i].setBackground(shape(
+                i == which ? 0xFFE0AA4A : 0xFF232835,
+                i == which ? 0xFFE0AA4A : 0xFF394253));
+            sectionButtons[i].setTextColor(i == which ? 0xFF181A21 : 0xFFC7CFDB);
         }
     }
 
     private void setStatus(String message) {
         if (status != null) runOnUiThread(() -> status.setText(message));
+        getSharedPreferences("viexa_cs", MODE_PRIVATE)
+            .edit().putString("last_status", message).apply();
+    }
+
+    private void updateProgress(int done, int total, String file, int written,
+                                int existing, long bytes) {
+        if (done != total && done != 0 && done % 8 != 0) return;
+        int percent = total == 0 ? 0 : Math.min(100, 100 * done / total);
+        String fileLabel = file.length() > 90 ? file.substring(file.length() - 90) : file;
+        runOnUiThread(() -> {
+            progressBar.setVisibility(View.VISIBLE);
+            progressBar.setIndeterminate(false);
+            progressBar.setProgress(percent);
+            progressDetail.setText(percent + "%  |  " + done + "/" + total
+                + " dosya  |  " + written + " yeni, " + existing
+                + " korundu  |  " + (bytes / 1024) + " KB" + "\n" + fileLabel);
+        });
     }
 
     private void updateFolder() {
@@ -185,6 +285,7 @@ public final class MainActivity extends Activity {
             botButton.setEnabled(!working);
             compilerButton.setEnabled(!working);
             launchButton.setEnabled(!working);
+            safeLaunchButton.setEnabled(!working);
         });
     }
 
@@ -240,11 +341,30 @@ public final class MainActivity extends Activity {
     private void runTask(String heading, Job work) {
         setStatus(heading);
         setWorking(true);
+        runOnUiThread(() -> {
+            progressBar.setVisibility(View.VISIBLE);
+            progressBar.setProgress(0);
+            progressBar.setIndeterminate(true);
+            progressDetail.setText("Islem hazirlaniyor / ZIP dogrulaniyor...");
+        });
         worker.execute(() -> {
             String outcome;
-            try { outcome = work.run(); }
-            catch (Throwable e) { outcome = "ISLEM BASARISIZ:\n" + e.getMessage(); }
+            boolean success;
+            try {
+                outcome = work.run();
+                success = true;
+            } catch (Throwable e) {
+                outcome = "ISLEM BASARISIZ:\n" + e.getMessage();
+                success = false;
+            }
             setStatus(outcome);
+            final boolean doneOK = success;
+            runOnUiThread(() -> {
+                progressBar.setIndeterminate(false);
+                if (doneOK) progressBar.setProgress(100);
+                if (!doneOK) progressDetail.setText("ISLEM HATASI  |  Ayrintilar asagida.");
+                else progressDetail.setText("ISLEM TAMAMLANDI  |  %100");
+            });
             setWorking(false);
         });
     }
@@ -263,52 +383,55 @@ public final class MainActivity extends Activity {
             ViexaArchive game = new ViexaArchive(this, gameTree);
             if (!game.isBundled())
                 throw new IOException("Bu APK'da viexa-addons.zip yok. Tam Viexa paketini yukle.");
-            ViexaArchive.Report result = game.install(bots);
+            ViexaArchive.Report result = game.install(bots, this::updateProgress);
             return (bots ? "BOT PAKETI KURULDU\n" : "ADDONS KURULDU\n")
                 + result + "\nKonum: cstrike/addons\n"
                 + "Mevcut duzenlenmis dosyalarin uzerine yazilmadi.";
         });
     }
 
-    private String rootPathFromTree() {
-        try {
-            String id = DocumentsContract.getTreeDocumentId(gameTree);
-            if (id.startsWith("primary:")) {
-                String relative = id.substring("primary:".length());
-                if (relative.equalsIgnoreCase("cstrike")) relative = "";
-                else if (relative.toLowerCase(java.util.Locale.ROOT).endsWith("/cstrike"))
-                    relative = relative.substring(0, relative.length() - 8);
-                return new java.io.File(Environment.getExternalStorageDirectory(), relative)
-                    .getAbsolutePath();
-            }
-        } catch (Exception ignored) {}
-        return null;
-    }
-
-    private void launchGame() {
+    private void launchGame(boolean safeMode) {
         if (gameTree == null) {
-            setStatus("Once xash/cstrike klasorunu sec.");
+            showSection(0);
+            setStatus("Launch: once xash veya cstrike klasorunu sec.");
             return;
         }
         try {
             getPackageManager().getPackageInfo(ENGINE, 0);
-            Intent game = new Intent()
-                .setComponent(new ComponentName(ENGINE, "su.xash.engine.XashActivity"))
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP)
-                .putExtra("gamedir", "cstrike")
-                .putExtra("gamelibdir", getApplicationInfo().nativeLibraryDir)
-                .putExtra("argv", "-dev 2 -console -log -dll @yapb")
-                .putExtra("package", getPackageName());
-            String path = rootPathFromTree();
-            if (path != null) game.putExtra("basedir", path);
-            startActivity(game);
+            String libs = getApplicationInfo().nativeLibraryDir;
+            if (!new java.io.File(libs, "libcs_android_arm64.so").isFile()) {
+                setStatus("CS16Client ARM64 oyun kutuphanesi APK'da bulunamadi.");
+                return;
+            }
+            Intent gateway = new Intent()
+                .setComponent(new ComponentName(ENGINE, "su.xash.engine.ViexaLaunchGateway"))
+                .putExtra("viexa_tree_uri", gameTree.toString())
+                .putExtra("gamelibdir", libs)
+                .putExtra("package", getPackageName())
+                .putExtra("viexa_safe_mode", safeMode);
+            setStatus(safeMode
+                ? "Guvenli Launch: AMXX kapali, oyunu test etmek icin motor aciliyor..."
+                : "Launch: motor oyun dosyalarini ve dosya iznini kontrol ediyor...");
+            startActivity(gateway);
         } catch (PackageManager.NameNotFoundException e) {
             new AlertDialog.Builder(this).setTitle("Viexa Xash3D gerekli")
-                .setMessage("Viexa Xash3D FWGS APK'sini de kur. " +
-                            "metaX veya baska bir oyun motoru gerekli degil.")
+                .setMessage("Viexa Xash3D FWGS uygulamasi yüklü degil. "
+                    + "metaX gerekli degil; Viexa motor APK'sini kur.")
                 .setPositiveButton("Tamam", null).show();
         } catch (Exception e) {
-            setStatus("CS baslatilamadi: " + e.getMessage());
+            setStatus("Launch basarisiz: " + e.getMessage()
+                + "\nMotor ile CS16Client APK'larinin ayni yeni Viexa surumu olmasi gerekir.");
+        }
+    }
+
+    private void openEngine() {
+        try {
+            Intent engineUI = new Intent().setComponent(
+                new ComponentName(ENGINE, "su.xash.engine.MainActivity"));
+            startActivity(engineUI);
+            setStatus("Viexa Xash3D ayarlari acildi. Onceki cokme raporu burada gorunebilir.");
+        } catch (Exception e) {
+            setStatus("Motor ana ekrani acilamadi: " + e.getMessage());
         }
     }
 
