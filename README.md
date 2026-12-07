@@ -40,9 +40,46 @@ The APKs now have separate application identities:
 package discovery is updated together. The intent is to avoid overwriting an
 existing cs16metaX installation.
 
+## Viexa CS16Client four-action launcher (December 2026)
+
+The Android CS16Client launcher now compiles
+[`android/viexa-cs16client/MainActivity.java`](android/viexa-cs16client/MainActivity.java)
+instead of the upstream immediate-redirect activity. Its four actions are:
+
+1. **Addons'u Kur**: with SAF access to the selected `xash/` or `cstrike/`
+   folder, verifies `assets/viexa-addons.zip` by SHA-256 and extracts all
+   `addons/` entries into `cstrike/addons/`. Existing files are preserved,
+   including customized Zombie Plague configuration; all missing entries are
+   installed. Reports count of newly installed vs existing files.
+2. **Bot Paketini Yükle**: reinstalls missing E-Bot/YaPB files from the
+   *same* embedded archive into `cstrike/addons/ebot` and
+   `cstrike/addons/yapb`. This separate repair action does not override
+   customized configs. The full addons action already includes these bots.
+3. **SMA Compiler**: chooses a user-selected `.sma`, loads the
+   archive's `scripting/include` tree into app-private cache, executes a
+   real Android ARM64 `libamxxpc.so` from `nativeLibraryDir`, checks exit
+   status and plugin size, and writes the resulting `.amxx` to
+   `cstrike/addons/amxmodx/plugins`. The plugin must still be enabled in
+   `plugins.ini`.
+4. **Launch**: explicitly starts **Viexa Xash3D FWGS**, using the selected
+   game folder and the CS16Client Android ARM64 native game libraries; it
+   never requires or opens metaX.
+
+**Public CI artifacts intentionally do not distribute the user-provided
+reference archive or compiler ELF.** A locally bundled and signed user
+build embeds the exact 11,743,548-byte `addons.zip` (SHA-256
+`c630751cbf8982a31e72485ef74d77554118a871ff90d5dfa33836a2f535f1c7`)
+alongside the real Android ARM64 PIE `libamxxpc.so` supplied in the
+user's reference CS client APK. All 1,172 archive entries are retained.
+This does **not** embed retail Counter-Strike/Valve game data.
+
+Source compilation and APK signature checks cannot prove AMXX is running
+on a real Android tablet. The user should keep their working installation
+until testing `meta version`, `amxx version`, bot loading and SMA output.
+
 ## Viexa AMXX 1.9 first-run installer (experimental)
 
-The real **Viexa Xash3D FWGS** APK now injects a Kotlin first-run installer from
+The real **Viexa Xash3D FWGS** APK also injects a Kotlin optional installer from
 [`android/viexa-installer/ViexaAddonsInstaller.kt`](android/viexa-installer/ViexaAddonsInstaller.kt).
 A **Viexa: AMXX 1.9 kurulumu** entry also appears in its toolbar.
 
