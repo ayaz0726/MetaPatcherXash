@@ -397,34 +397,36 @@ public final class MainActivity extends Activity {
             return;
         }
 
-        // FULL APK: on normal Launch install the complete bundled package
-        // automatically when the game tree lacks core Metamod/AMXX files.
-        // Prevent the confusing case where the APK contains addons.zip but
-        // the actual cstrike directory has no active plugin configuration.
+        // 'meta list' = 0 plugins while 'meta version' works means Metamod
+        // loaded, but it has not loaded AMXX. The older installer never
+        // updated an existing, empty/wrong metamod/plugins.ini. Checking
+        // that plugins.ini merely exists is not enough.
         if (!safeMode) {
-            try {
+            runTask("Metamod-R / AMXX 1.9 baglantisi denetleniyor...", () -> {
                 ViexaArchive game = new ViexaArchive(this, gameTree);
+                String installed = "";
                 if (!game.hasCoreInstall()) {
-                    setStatus("Ilk Launch: Metamod-R / AMXX oyun klasorune kuruluyor...");
-                    runTask("Otomatik AMXX kurulumu...", () -> {
-                        ViexaArchive dest = new ViexaArchive(this, gameTree);
-                        if (!dest.isBundled())
-                            throw new IOException("FULL APK addons.zip kaynagi bulunamadi.");
-                        ViexaArchive.Report report = dest.install(false, this::updateProgress);
-                        if (!dest.hasCoreInstall())
-                            throw new IOException("Otomatik kurulum tamamlansa da Metamod-R/AMXX temel dosyalari bulunamadi.");
-                        runOnUiThread(() -> launchVerifiedGame(false));
-                        return "Metamod-R / AMXX kurulum dosyalari hazirlandi.\\n"
-                            + report + "\\nOyun motoru baslatildi.";
-                    });
-                    return;
+                    if (!game.isBundled())
+                        throw new IOException("Bu APK'da tam addons paketi bulunamadi.");
+                    ViexaArchive.Report report = game.install(false, this::updateProgress);
+                    if (!game.hasCoreInstall())
+                        throw new IOException("Metamod-R ve AMXX kurulumu eksik kaldi.");
+                    installed = report + "\\n";
                 }
-            } catch (IOException e) {
-                setStatus("Launch engellendi: AMXX dosyalari kontrol edilemedi: " + e.getMessage());
-                return;
-            }
+
+                // Always repair the plugin entry, including when the entire
+                // addons folder was already present before this app was
+                // installed. Back up the original ini, then replace ONLY
+                // the AMXX entry with the absolute native ARM64 library path.
+                String repair = game.ensureArm64AmxxPlugin(
+                    getApplicationInfo().nativeLibraryDir);
+                runOnUiThread(() -> launchVerifiedGame(false));
+                return "Metamod-R / AMXX baglantisi hazir.\\n"
+                    + installed + repair + "\\nOyun baslatiliyor.";
+            });
+            return;
         }
-        launchVerifiedGame(safeMode);
+        launchVerifiedGame(true);
     }
 
     private void launchVerifiedGame(boolean safeMode) {
