@@ -90,6 +90,7 @@ jobs:
       - name: Install safe Viexa Xash3D Launch gateway
         run: |
           cp android/viexa-installer/ViexaLaunchGateway.java native/xash3d/android/app/src/main/java/su/xash/engine/ViexaLaunchGateway.java
+          cp android/viexa-installer/ViexaAmxxBootstrap.java native/xash3d/android/app/src/main/java/su/xash/engine/ViexaAmxxBootstrap.java
           python3 - <<'PY'
           from pathlib import Path
           p=Path('native/xash3d/android/app/src/main/AndroidManifest.xml')
@@ -105,6 +106,7 @@ jobs:
         run: |
           python3 scripts/viexa/patch_engine.py native/xash3d
           grep -q 'COM_AMXX_Setup' native/xash3d/engine/common/lib_common.c
+          grep -q 'using pre-staged Android library' native/xash3d/engine/common/lib_common.c
       - name: Recover Xash3D physics API from YaPB behind Metamod-R
         run: |
           python3 scripts/viexa/patch_physics.py native/xash3d
@@ -135,6 +137,10 @@ jobs:
           PY
           if ! grep -a -q 'Viexa: selected loaded YaPB physics interface (' /tmp/viexa-libxash.so; then
             echo 'ERROR: Xash3D Android Metamod-R physics fix missing from compiled engine'
+            exit 1
+          fi
+          if ! grep -a -q 'using pre-staged Android library' /tmp/viexa-libxash.so; then
+            echo 'ERROR: Viexa ARM64 private addon bootstrap not wired into native engine'
             exit 1
           fi
           if ! grep -a -q 'AMX Mod X support enabled, metamod at' /tmp/viexa-libxash.so; then
@@ -200,6 +206,7 @@ jobs:
           cp android/viexa-cs16client/ViexaArchive.java "$target/ViexaArchive.java"
           cp android/viexa-cs16client/ViexaSmaCompiler.java "$target/ViexaSmaCompiler.java"
           grep -q 'class ViexaSmaCompiler' "$target/ViexaSmaCompiler.java"
+          grep -q 'hasCoreInstall()' "$target/ViexaArchive.java"
       - name: Compile CS16Client Android APK
         working-directory: native/cs16-client/android
         run: |
