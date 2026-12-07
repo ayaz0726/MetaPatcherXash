@@ -16,6 +16,32 @@ permissions:
   contents: read
 
 jobs:
+  apktools:
+    name: Export official Android APK signing tools
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: android-actions/setup-android@v4
+      - name: Install Android SDK build-tools
+        run: sdkmanager --install 'build-tools;36.0.0'
+      - name: Export official zipalign and apksigner
+        run: |
+          set -eu
+          sdk="$ANDROID_HOME/build-tools/36.0.0"
+          mkdir -p apktools/lib
+          cp "$sdk/zipalign" "$sdk/apksigner" apktools/
+          cp "$sdk/lib/apksigner.jar" apktools/lib/
+          cp -a "$sdk/lib64" apktools/lib64
+          test -x apktools/zipalign
+          test -s apktools/lib/apksigner.jar
+      - name: Upload official APK tools
+        uses: actions/upload-artifact@v4
+        with:
+          name: Viexa-Official-Zipalign-Apksigner
+          path: apktools/
+          if-no-files-found: error
+          retention-days: 1
+
   xash3d-fwgs:
     name: Viexa Xash3D FWGS real engine APK
     runs-on: ubuntu-latest
