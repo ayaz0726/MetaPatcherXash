@@ -2,6 +2,7 @@ package su.xash.engine;
 
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.app.ProgressDialog;
 import android.content.Intent;
 import android.content.Context;
 import android.net.Uri;
@@ -27,6 +28,8 @@ public final class ViexaLaunchGateway extends Activity {
     private String clientPackage;
     private boolean safeMode;
     private boolean askedForAccess;
+    private boolean bootstrapReady;
+    private boolean bootstrapRunning;
 
     @Override public void onCreate(Bundle saved) {
         super.onCreate(saved);
@@ -40,6 +43,7 @@ public final class ViexaLaunchGateway extends Activity {
             gameLibDir = saved.getString("lib", gameLibDir);
             clientPackage = saved.getString("client", clientPackage);
             safeMode = saved.getBoolean("safe", safeMode);
+            bootstrapReady = saved.getBoolean("bootstrapReady", false);
         }
         attemptLaunch();
     }
@@ -51,6 +55,7 @@ public final class ViexaLaunchGateway extends Activity {
         out.putString("lib", gameLibDir);
         out.putString("client", clientPackage);
         out.putBoolean("safe", safeMode);
+        out.putBoolean("bootstrapReady", bootstrapReady);
     }
 
     private void message(String title, String details, boolean offerSettings) {
@@ -157,6 +162,46 @@ public final class ViexaLaunchGateway extends Activity {
             getSharedPreferences("app_preferences", Context.MODE_PRIVATE)
                 .edit().putString("game_path", gameRoot.getAbsolutePath()).apply();
 
+            if (!safeMode && !bootstrapReady) {
+                // AMXX is staged into THIS engine package's private directory,
+                // not just cstrike in the separate CS16Client's SAF domain.
+                if (bootstrapRunning) return;
+                bootstrapRunning = true;
+                final ProgressDialog dialog = new ProgressDialog(this);
+                dialog.setTitle("Metamod-R / AMXX 1.9 hazirlaniyor");
+                dialog.setMessage("ARM64 kutuphaneleri kontrol ediliyor...");
+                dialog.setIndeterminate(true);
+                dialog.setCancelable(false);
+                dialog.show();
+                new Thread(() -> {
+                    try {
+                        String resultMessage = new ViexaAmxxBootstrap(this)
+                            .prepare((count, file) -> runOnUiThread(() -> {
+                                if (dialog.isShowing())
+                                    dialog.setMessage(count + " dosya... " + file);
+                            }));
+                        Log.i(TAG, resultMessage);
+                        runOnUiThread(() -> {
+                            dialog.dismiss();
+                            bootstrapRunning = false;
+                            bootstrapReady = true;
+                            attemptLaunch();
+                        });
+                    } catch (Exception e) {
+                        Log.e(TAG, "Viexa ARM64 addons staging failed", e);
+                        runOnUiThread(() -> {
+                            dialog.dismiss();
+                            bootstrapRunning = false;
+                            message("Metamod-R / AMXX yuklenemedi",
+                                "Motorun kendi addons paketi acilamadi:\n"
+                                + e.getMessage() + "\n\nOyun modsuz acilmadi. "
+                                + "Bu hatayi bana gonder.", false);
+                        });
+                    }
+                }, "Viexa-AMXX-Bootstrap").start();
+                return;
+            }
+
             Intent game = new Intent(this, XashActivity.class);
             game.putExtra("gamedir", "cstrike");
             game.putExtra("basedir", gameRoot.getAbsolutePath());
@@ -165,8 +210,12 @@ public final class ViexaLaunchGateway extends Activity {
             // The stock CS16Client uses -dll @yapb; in safe mode run the
             // original engine and server DLL without Metamod interception.
             game.putExtra("argv", "-dev 2 -console -log -dll @yapb");
-            if (safeMode)
+            if (safeMode) {
                 game.putExtra("env", new String[]{"XASH3D_DISABLE_AMXX", "1"});
+            } else {
+                game.putExtra("env", new String[]{"XASH3D_AMXX_LIBDIR",
+                    new ViexaAmxxBootstrap(this).root().getAbsolutePath()});
+            }
             Log.i(TAG, "Launch: gameRoot=" + gameRoot + ", safe=" + safeMode);
             startActivity(game);
             finish();
