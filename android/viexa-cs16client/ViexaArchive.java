@@ -55,6 +55,27 @@ public final class ViexaArchive {
 
     public Uri cstrike() { return cstrike; }
 
+    /**
+     * Confirm that the game folder contains the ACTUAL bootstrap config and
+     * Metamod/AMXX server modules. A ZIP asset alone does not install anything.
+     * Used before Launch to avoid silently running a vanilla server.
+     */
+    public boolean hasCoreInstall() throws IOException {
+        Uri addons = findChild(cstrike, "addons");
+        if (addons == null) return false;
+        Uri mm = findChild(addons, "metamod");
+        Uri amxx = findChild(addons, "amxmodx");
+        if (mm == null || amxx == null) return false;
+        Uri mmDll = findChild(mm, "dlls");
+        Uri amxxDll = findChild(amxx, "dlls");
+        Uri configs = findChild(amxx, "configs");
+        if (mmDll == null || amxxDll == null || configs == null) return false;
+        return findChild(mmDll, "libmetamod_android_arm64.so") != null
+            && findChild(amxxDll, "libmm_amxmodx_arm64.so") != null
+            && findChild(mm, "plugins.ini") != null
+            && findChild(configs, "plugins.ini") != null;
+    }
+
     private String column(Uri uri, String column) throws IOException {
         try (Cursor cursor = cr.query(uri, new String[]{column}, null, null, null)) {
             if (cursor != null && cursor.moveToFirst()) return cursor.getString(0);
