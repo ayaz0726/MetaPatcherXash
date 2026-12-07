@@ -396,6 +396,38 @@ public final class MainActivity extends Activity {
             setStatus("Launch: once xash veya cstrike klasorunu sec.");
             return;
         }
+
+        // FULL APK: on normal Launch install the complete bundled package
+        // automatically when the game tree lacks core Metamod/AMXX files.
+        // Prevent the confusing case where the APK contains addons.zip but
+        // the actual cstrike directory has no active plugin configuration.
+        if (!safeMode) {
+            try {
+                ViexaArchive game = new ViexaArchive(this, gameTree);
+                if (!game.hasCoreInstall()) {
+                    setStatus("Ilk Launch: Metamod-R / AMXX oyun klasorune kuruluyor...");
+                    runTask("Otomatik AMXX kurulumu...", () -> {
+                        ViexaArchive dest = new ViexaArchive(this, gameTree);
+                        if (!dest.isBundled())
+                            throw new IOException("FULL APK addons.zip kaynagi bulunamadi.");
+                        ViexaArchive.Report report = dest.install(false, this::updateProgress);
+                        if (!dest.hasCoreInstall())
+                            throw new IOException("Otomatik kurulum tamamlansa da Metamod-R/AMXX temel dosyalari bulunamadi.");
+                        runOnUiThread(() -> launchVerifiedGame(false));
+                        return "Metamod-R / AMXX kurulum dosyalari hazirlandi.\\n"
+                            + report + "\\nOyun motoru baslatildi.";
+                    });
+                    return;
+                }
+            } catch (IOException e) {
+                setStatus("Launch engellendi: AMXX dosyalari kontrol edilemedi: " + e.getMessage());
+                return;
+            }
+        }
+        launchVerifiedGame(safeMode);
+    }
+
+    private void launchVerifiedGame(boolean safeMode) {
         try {
             getPackageManager().getPackageInfo(ENGINE, 0);
             String libs = getApplicationInfo().nativeLibraryDir;
