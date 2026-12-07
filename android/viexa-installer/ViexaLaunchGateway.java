@@ -158,6 +158,9 @@ public final class ViexaLaunchGateway extends Activity {
             }
             if (!foundLib)
                 throw new IllegalArgumentException("CS oyun sunucu kutuphanesi eksik, CS16Client'i yeniden kur.");
+            if (!safeMode && !new File(gameLibDir, "libcs_android_arm64.so").isFile())
+                throw new IllegalArgumentException(
+                    "Viexa AMXX/ZP icin gerçek CS ARM64 sunucu DLL'i gerekli.");
 
             getSharedPreferences("app_preferences", Context.MODE_PRIVATE)
                 .edit().putString("game_path", gameRoot.getAbsolutePath()).apply();
@@ -207,9 +210,25 @@ public final class ViexaLaunchGateway extends Activity {
             game.putExtra("basedir", gameRoot.getAbsolutePath());
             game.putExtra("gamelibdir", gameLibDir);
             game.putExtra("package", clientPackage);
-            // The stock CS16Client uses -dll @yapb; in safe mode run the
-            // original engine and server DLL without Metamod interception.
-            game.putExtra("argv", "-dev 2 -console -log -dll @yapb");
+            // 2026-12-07 crash-log-driven GameDLL correction:
+            // AMXX Hamsandwich RegisterHam("player"/"weapon_p228") ultimately
+            // calls Metamod MUTIL_CallGameEntity, which dlsym()s the GameDLL.
+            // The *standalone* YaPB proxy does NOT export player/weapon_p228;
+            // real CS DLL does. Previously -dll @yapb resulted in
+            //   HamSandwich "Failed to retrieve classtype"
+            //   ZP plugin_init native error, then HudSyncObject -1.
+            //
+            // Normal mode: Metamod-R -> actual CS GameDLL. Bot libraries
+            // remain Metamod plugins through addons/metamod/plugins.ini,
+            // including the native libyapb.so plugin already bundled.
+            // Safe mode: retain historical standalone YaPB startup.
+            final String gameArgs = safeMode
+                ? "-dev 2 -console -log -dll @yapb"
+                : "-dev 2 -console -log -dll @cs";
+            game.putExtra("argv", gameArgs);
+            Log.i(TAG, "Viexa GameDLL chain: " + (safeMode
+                ? "YaPB standalone (no Metamod)"
+                : "Metamod-R -> CS GameDLL; YaPB as Metamod plugin"));
             if (safeMode) {
                 game.putExtra("env", new String[]{"XASH3D_DISABLE_AMXX", "1"});
             } else {
