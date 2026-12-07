@@ -191,8 +191,16 @@ static qboolean COM_AMXX_CopyTree( const char *privroot )
 
                         Q_snprintf( dst, sizeof( dst ), "%s/addons/%s/%s", privroot, subdirs[i], name );
 
-                        // drop stale files or empty directories left by earlier
-                        // builds at this path so the copy below can succeed
+                        // Trusted ARM64 libraries are pre-staged from the engine APK.
+                        // Never overwrite them with a stale cstrike/addons file.
+                        if( access( dst, R_OK ) == 0 )
+                        {
+                                Con_Reportf( "%s: using pre-staged Android library %s\n",
+                                        __func__, dst );
+                                continue;
+                        }
+
+                        // No pre-staged library: recover from game directory.
                         remove( dst );
 
                         Q_snprintf( dstdir, sizeof( dstdir ), "%s/addons/%s", privroot, subdirs[i] );
