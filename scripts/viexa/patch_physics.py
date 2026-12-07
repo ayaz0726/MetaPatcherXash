@@ -1,19 +1,21 @@
 #!/usr/bin/env python3
-"""Android Xash3D FWGS / Metamod-R physics-interface compatibility fix.
+"""Android Xash3D FWGS / Metamod-R physics interface routing fix.
 
-Crash evidence: crash-20261207-151645.zip, Dec 7 2026:
-- Xash3D starts Metamod-R 1.3.0.149 and YaPB 4.8
-- hundred(s) "No spawn function for" during map load
-- CHalfLifeMultiplay::ReadMultiplayCvars null dereference (+0x54).
+Grounded in real user crash-20261207-151645.zip on Redmi Pad 2:
+- Metamod-R 1.3.0.149 successfully initializes on Android ARM64
+- 200+ "No spawn function for" messages on map start
+- CHalfLifeMultiplay::ReadMultiplayCvars SIGSEGV (this pointer NULL)
+- binary inspection confirms Metamod-R *does export*
+  Server_GetPhysicsInterface (so an "only if missing symbol" fix is inadequate).
 
-Metamod-R is selected as svgame.hInstance, but some Android builds do NOT
-export Xash3D's Server_GetPhysicsInterface. The real game DLL loaded behind
-Metamod is YaPB, which DOES export that API and forwards entity creation to
-ReGameDLL. Resolve the physics interface from that already-loaded real
-game library as a fallback, preserving Metamod's ordinary DLL hooks.
+The YaPB library participating in the user's call stack also exports
+Server_GetPhysicsInterface. It supplies SV_CreateEntity by resolving each
+classname on the backing ReGameDLL. Prefer the already loaded YaPB interface
+to Metamod-R's potentially incorrect Android trampoline. Metamod-R remains the
+main game DLL, and ordinary Meta/GameDLL function hooking is untouched.
+If YaPB is unavailable, preserve the original Metamod interface.
 
-This fixes a specific identified missing API chain; not a guarantee that
-AMXX or all plugins work on the device.
+Does not certify AMXX/ZP compatibility until a device runtime re-test.
 """
 from pathlib import Path
 import sys
@@ -21,12 +23,12 @@ import sys
 root = Path(sys.argv[1]) if len(sys.argv) > 1 else Path("native/xash3d")
 source = root / "engine/server/sv_phys.c"
 s = source.read_text(encoding="utf-8")
-marker = "Viexa: fallback physics API via real game DLL"
+marker = "Viexa: selected loaded YaPB physics interface"
 if marker in s:
-    raise SystemExit("Physics fallback already patched")
+    raise SystemExit("Physics fix already applied")
+
 headers = '#include "ref_common.h"\n'
-if s.count(headers) != 1:
-    raise SystemExit("Expected sv_phys.c includes changed")
+assert s.count(headers) == 1, "Expected sv_phys.c include section changed"
 s = s.replace(headers, headers + '''
 #if XASH_ANDROID
 #include <stdlib.h>
@@ -34,57 +36,59 @@ s = s.replace(headers, headers + '''
 #endif
 ''', 1)
 
-old = '\tpPhysIface = (PHYSICAPI)COM_GetProcAddress( svgame.hInstance, "Server_GetPhysicsInterface" );\n\tif( pPhysIface )'
-if s.count(old) != 1:
-    raise SystemExit("Expected SV_InitPhysicsAPI hook changed")
-new = '''\tpPhysIface = (PHYSICAPI)COM_GetProcAddress( svgame.hInstance, "Server_GetPhysicsInterface" );
+original = '\tpPhysIface = (PHYSICAPI)COM_GetProcAddress( svgame.hInstance, "Server_GetPhysicsInterface" );\n\tif( pPhysIface )'
+assert s.count(original) == 1, "SV_InitPhysicsAPI upstream hook changed"
+
+patched = r'''	pPhysIface = (PHYSICAPI)COM_GetProcAddress( svgame.hInstance, "Server_GetPhysicsInterface" );
 #if XASH_ANDROID
-\t// Viexa: fallback physics API via real game DLL.
-\t// On Android Metamod-R may not export this Xash3D-only API even
-\t// though its backing game DLL (YaPB) implements it. Without this
-\t// export SV_CreateEntity stays NULL, all map entities fail to spawn
-\t// and CHalfLifeMultiplay::ServerActivate dereferences NULL.
-\tif( !pPhysIface )
-\t{
-\t\tstatic void *viexaPhysLib = NULL;
-\t\tconst char *gameDll = getenv( "MM_GAMEDLL" );
-\t\tconst char *libDir = getenv( "XASH3D_GAMELIBDIR" );
-\t\tchar yapbPath[MAX_SYSPATH];
-\t\tconst char *candidates[2];
-\t\tint n = 0;
+	// Viexa: selected loaded YaPB physics interface. Metamod-R (the main
+	// game DLL) already exports this symbol, but its Android entity
+	// dispatcher can still fail after a map change. The proxy game DLL
+	// (YaPB) is known to export SV_CreateEntity and forward the classnames
+	// to the real ReGameDLL, preserving the rest of Metamod-R's hooks.
+	{
+		const char *libDir = getenv( "XASH3D_GAMELIBDIR" );
+		const char *realGame = getenv( "MM_GAMEDLL" );
+		char yapbPath[MAX_SYSPATH];
+		const char *options[2];
+		int numOptions = 0;
 
-\t\tif( !COM_StringEmptyOrNULL( gameDll ))
-\t\t\tcandidates[n++] = gameDll;
-\t\tif( !COM_StringEmptyOrNULL( libDir ))
-\t\t{
-\t\t\tQ_snprintf( yapbPath, sizeof( yapbPath ), "%s/libyapb_android_%s.so",
-\t\t\t\tlibDir, Q_buildarch( ));
-\t\t\tif( !n || Q_strcmp( candidates[0], yapbPath ))
-\t\t\t\tcandidates[n++] = yapbPath;
-\t\t}
+		if( !COM_StringEmptyOrNULL( libDir ))
+		{
+			Q_snprintf( yapbPath, sizeof( yapbPath ), "%s/libyapb_android_%s.so",
+				libDir, Q_buildarch( ));
+			options[numOptions++] = yapbPath;
+		}
+		if( !COM_StringEmptyOrNULL( realGame ) &&
+			(!numOptions || Q_strcmp( options[0], realGame )))
+			options[numOptions++] = realGame;
 
-\t\tfor( int i = 0; i < n && !pPhysIface; i++ )
-\t\t{
-\t\t\tvoid *handle = dlopen( candidates[i], RTLD_NOW | RTLD_NOLOAD );
-\t\t\tif( !handle )
-\t\t\t\tcontinue;  // never eagerly initialize a second game DLL
-\t\t\tPHYSICAPI candidate = (PHYSICAPI)dlsym( handle, "Server_GetPhysicsInterface" );
-\t\t\tif( candidate )
-\t\t\t{
-\t\t\t\tviexaPhysLib = handle; // keep the lookup handle alive
-\t\t\t\tpPhysIface = candidate;
-\t\t\t\tCon_Printf( "Viexa: Xash3D physics API recovered from %s\\\\n", candidates[i] );
-\t\t\t}
-\t\t\telse
-\t\t\t\tdlclose( handle );
-\t\t}
-
-\t\tif( !pPhysIface )
-\t\t\tCon_Printf( S_WARN "Viexa: Metamod-R did not provide Server_GetPhysicsInterface; missing YaPB fallback\\\\n" );
-\t\t(void)viexaPhysLib;
-\t}
+		for( int i = 0; i < numOptions; i++ )
+		{
+			// Only reuse a library Metamod/YaPB has *already* loaded.
+			// Eagerly dlopening a second game library would risk duplicate
+			// globals and produce an even harder-to-debug crash.
+			void *loaded = dlopen( options[i], RTLD_NOW | RTLD_NOLOAD );
+			if( !loaded )
+				continue;
+			PHYSICAPI fromRealGame =
+				(PHYSICAPI)dlsym( loaded, "Server_GetPhysicsInterface" );
+			if( fromRealGame )
+			{
+				static void *heldPhysicsLib = NULL;
+				heldPhysicsLib = loaded;
+				pPhysIface = fromRealGame;
+				Con_Printf( "Viexa: selected loaded YaPB physics interface (%s)\n", options[i] );
+				(void)heldPhysicsLib;
+				break;
+			}
+			dlclose( loaded );
+		}
+		if( !pPhysIface )
+			Con_Printf( S_WARN "Viexa: neither Metamod nor YaPB supplied Xash3D physics interface\n" );
+	}
 #endif
-\tif( pPhysIface )'''
-s = s.replace(old,new,1)
-source.write_text(s,encoding="utf-8")
-print("Patched Xash3D Physics API fallback:",source)
+	if( pPhysIface )'''
+s = s.replace(original, patched, 1)
+source.write_text(s, encoding="utf-8")
+print("Patched Xash3D map entity physics routing:", source)
