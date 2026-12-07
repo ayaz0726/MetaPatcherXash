@@ -82,7 +82,7 @@ jobs:
       - name: Recover Xash3D physics API from YaPB behind Metamod-R
         run: |
           python3 scripts/viexa/patch_physics.py native/xash3d
-          grep -q 'Xash3D physics API recovered' native/xash3d/engine/server/sv_phys.c
+          grep -q 'selected loaded YaPB physics interface' native/xash3d/engine/server/sv_phys.c
       - name: Set up engine Android dependencies
         working-directory: native/xash3d
         run: |
@@ -107,7 +107,7 @@ jobs:
               label = 'Viexa Xash3D FWGS'
               assert label.encode('utf-8') in resources or label.encode('utf-16le') in resources, 'Viexa engine label was overridden by continuous resources'
           PY
-          if ! grep -a -q 'Xash3D physics API recovered from' /tmp/viexa-libxash.so; then
+          if ! grep -a -q 'selected loaded YaPB physics interface from' /tmp/viexa-libxash.so; then
             echo 'ERROR: Xash3D Android Metamod-R physics fix missing from compiled engine'
             exit 1
           fi
