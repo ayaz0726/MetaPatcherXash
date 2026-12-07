@@ -98,6 +98,11 @@ static qboolean COM_AMXX_CopyTree( const char *privroot )
                 "metamod/dlls",
                 "amxmodx/dlls",
                 "amxmodx/modules",
+                // E-Bot and YaPB are Metamod plugins: Android cannot dlopen
+                // their .so files directly from external cstrike/addons.
+                "ebot/dlls",
+                "ebot/lib",
+                "yapb/lib",
         };
         int i;
 
